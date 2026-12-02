@@ -30,7 +30,7 @@ class TemporaryPlayBoundaryTest {
     }
 
     @Test
-    fun `checkpoint failure consumes revision but a retry does not claim restart pending`() {
+    fun `checkpoint failure releases the reservation for a retry`() {
         val harness = Harness(boundary = false)
         var checkpointCalls = 0
 
@@ -38,20 +38,23 @@ class TemporaryPlayBoundaryTest {
             checkpointCalls += 1
             false
         }
+        assertEquals("failed", first.optString("status"))
+        assertEquals("BOUNDARY_RETRY_REQUIRED", first.optString("reason"))
+        assertNull(harness.fakeStore.record(VERSION))
+        assertEquals(0, harness.device.writeCalls)
+
         val retry = harness.apply(target = true) { checkpointCalls += 1; true }
 
-        assertEquals("failed", first.optString("status"))
-        assertEquals("STORAGE_ERROR", first.optString("reason"))
-        assertEquals("failed", retry.optString("status"))
-        assertEquals("BOUNDARY_READBACK_MISMATCH", retry.optString("reason"))
-        assertEquals(1, checkpointCalls)
-        assertEquals(0, harness.device.writeCalls)
+        assertEquals("waiting", retry.optString("status"))
+        assertEquals(2, checkpointCalls)
+        assertEquals(1, harness.device.writeCalls)
     }
 
     @Test
-    fun `map becoming inactive around the final read does not write or report waiting`() {
+    fun `map becoming inactive at the final check allows a later retry`() {
         val harness = Harness(boundary = false)
         harness.device.mapResults += listOf(
+            ActiveLbeMap.MATCH,
             ActiveLbeMap.MATCH,
             ActiveLbeMap.MATCH,
             ActiveLbeMap.MATCH,
@@ -59,13 +62,34 @@ class TemporaryPlayBoundaryTest {
         )
 
         val result = harness.apply(target = true)
-        harness.device.mapResult = ActiveLbeMap.MATCH
-        val retry = harness.apply(target = true)
 
         assertEquals("failed", result.optString("status"))
-        assertEquals("BOUNDARY_MAP_REQUIRED", result.optString("reason"))
-        assertEquals("failed", retry.optString("status"))
-        assertEquals("BOUNDARY_READBACK_MISMATCH", retry.optString("reason"))
+        assertEquals("BOUNDARY_RETRY_REQUIRED", result.optString("reason"))
+        assertNull(harness.fakeStore.record(VERSION))
+        assertEquals(0, harness.device.writeCalls)
+
+        assertEquals("waiting", harness.apply(target = true).optString("status"))
+        assertEquals(1, harness.device.writeCalls)
+    }
+
+    @Test
+    fun `failed rollback leaves the saved setter intent protected`() {
+        val harness = Harness(boundary = false)
+        harness.device.mapResults += listOf(
+            ActiveLbeMap.MATCH,
+            ActiveLbeMap.MATCH,
+            ActiveLbeMap.MATCH,
+            ActiveLbeMap.MATCH,
+            ActiveLbeMap.UNKNOWN,
+        )
+        harness.fakeStore.failOnWriteCall = 3
+
+        val result = harness.apply(target = true)
+        val retry = harness.apply(target = true)
+
+        assertEquals("STORAGE_ERROR", result.optString("reason"))
+        assertEquals("WRITE_FAILED", retry.optString("reason"))
+        assertEquals(0, harness.fakeStore.record(VERSION)?.setterBoot)
         assertEquals(0, harness.device.writeCalls)
     }
 

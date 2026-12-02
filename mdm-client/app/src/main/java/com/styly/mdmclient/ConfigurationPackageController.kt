@@ -999,6 +999,8 @@ internal class ConfigurationPackageController(
                 settingsFailureOutcome(failure, "WRITE_FAILED")
             }
         }
+        // The boundary writer either never reserved this revision or durably removed its reservation before the SDK call.
+        if (result.optString("reason") == "BOUNDARY_RETRY_REQUIRED") boundaryWrite = BoundaryWrite.REQUIRE_RETRY
         finish(attempt.copy(results = JSONObject(attempt.results.toString()).put(key, result), boundaryWrite = boundaryWrite),
             publishResult = policyCurrent())
     }

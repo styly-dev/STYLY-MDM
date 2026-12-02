@@ -304,6 +304,48 @@ class ConfigurationPackageControllerTest {
     }
 
     @Test
+    fun `after a failed final map check only an explicit retry writes the same boundary revision`() {
+        val policy = mapPackagePayload().apply { getJSONObject("settings").put("temporaryPlayBoundary", true) }
+        val store = TemporaryPlayBoundaryFileStore(File(temporary.newFolder(), "ledger")) {}
+        val device = BoundaryDevice()
+        val packages = PackageHarness(boundary = TemporaryPlayBoundary(store, device))
+        device.onMapCheck = {
+            if (store.read()?.revisions?.values?.singleOrNull()?.setterBoot != null) {
+                device.mapResult = ActiveLbeMap.UNKNOWN
+            }
+        }
+
+        packages.receiveAndRunWorkers(policy)
+        assertEquals("BOUNDARY_RETRY_REQUIRED", packages.boundaryResult().optString("reason"))
+        assertFalse(checkNotNull(packages.attempt()).requiresBoundaryReceipt)
+        assertTrue(checkNotNull(store.read()).revisions.isEmpty())
+        assertEquals(0, device.writes)
+        device.onMapCheck = {}
+        device.mapResult = ActiveLbeMap.MATCH
+
+        // A reconnect and an unrelated OS boot can deliver the saved revision without Retry.
+        packages.receiveAndRunWorkers(policy)
+        assertEquals(0, device.writes)
+        val restarted = packages.restart()
+        restarted.receiveAndRunWorkers(policy)
+        assertEquals("BOUNDARY_RETRY_REQUIRED", restarted.boundaryResult().optString("reason"))
+        assertTrue(checkNotNull(restarted.controller.screenSnapshot()).reapplyMayRestart)
+        assertEquals(0, device.writes)
+
+        val retry = JSONObject(policy.toString()).put("retry_id", RETRY_ID)
+        restarted.receiveAndRunWorkers(retry)
+        restarted.receiveAndRunWorkers(retry)
+        assertEquals("BOUNDARY_RESTART_PENDING", restarted.boundaryResult().optString("reason"))
+        assertEquals(1, device.writes)
+
+        device.value = true
+        val rebooted = restarted.restart()
+        rebooted.receiveAndRunWorkers(policy)
+        assertEquals("applied", rebooted.boundaryResult().optString("status"))
+        assertEquals(1, device.writes)
+    }
+
+    @Test
     fun `recovery after an unsaved assignment checks an equal boundary but defers a change`() {
         val policy = mapPackagePayload().apply { getJSONObject("settings").put("temporaryPlayBoundary", true) }
         for (alreadyMatches in listOf(false, true)) {
@@ -379,11 +421,12 @@ class ConfigurationPackageControllerTest {
     private class BoundaryDevice : TemporaryPlayBoundaryDevice {
         var value = false
         var writes = 0
+        var mapResult = ActiveLbeMap.MATCH
         var onMapCheck: () -> Unit = {}
         var onWrite: () -> Unit = {}
         override fun activeMap(path: String): ActiveLbeMap {
             onMapCheck()
-            return ActiveLbeMap.MATCH
+            return mapResult
         }
         override fun readBoundary(): Boolean = value
         override fun writeBoundary(target: Boolean) {

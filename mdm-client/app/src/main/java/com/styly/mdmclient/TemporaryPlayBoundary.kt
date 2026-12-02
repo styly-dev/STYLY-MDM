@@ -1,6 +1,7 @@
 package com.styly.mdmclient
 
 import android.content.Context
+import android.util.Log
 import com.pvr.tobservice.ToBServiceHelper
 import com.pvr.tobservice.interfaces.IToBServiceProxy
 import org.json.JSONException
@@ -126,6 +127,7 @@ internal enum class BoundaryWrite { ALLOW, REQUIRE_RETRY, VERIFY_RECEIPT }
 internal class TemporaryPlayBoundary(
     private val store: TemporaryPlayBoundaryStore,
     private val device: TemporaryPlayBoundaryDevice,
+    private val logPreWriteFailure: (String) -> Unit = {},
 ) {
     constructor(context: Context) : this(
         TemporaryPlayBoundaryFileStore(
@@ -133,6 +135,7 @@ internal class TemporaryPlayBoundary(
             ::syncDirectory,
         ),
         PicoTemporaryPlayBoundaryDevice(context),
+        { reason -> Log.w("ConfigurationPackages", "Temporary play boundary was not written: $reason") },
     )
 
     /** Only an acknowledged SDK call can still be waiting on this same boot after a process restart. */
@@ -225,8 +228,14 @@ internal class TemporaryPlayBoundary(
             return@synchronized settingOutcome("failed", before, "BOUNDARY_RETRY_REQUIRED")
         }
 
-        // Consume the revision before the controller checkpoint. A failure before the SDK call
-        // must not be retried by a duplicate delivery or by Retry.
+        fun abortBeforeWrite(reason: String, actual: Boolean? = null): JSONObject {
+            logPreWriteFailure(reason)
+            // Restore the ledger as it was before this attempt, while the SDK call is still ahead.
+            val restored = save(ledger)
+            return settingOutcome("failed", actual, if (restored) "BOUNDARY_RETRY_REQUIRED" else "STORAGE_ERROR")
+        }
+
+        // A crash around the checkpoint or SDK call must leave a durable record.
         if (!save(ledger.withRecord(key, reserved))) {
             return@synchronized settingOutcome("failed", before, "STORAGE_ERROR")
         }
@@ -235,21 +244,21 @@ internal class TemporaryPlayBoundary(
         } catch (_: Exception) {
             false
         }
-        if (!checkpointed) return@synchronized settingOutcome("failed", before, "STORAGE_ERROR")
+        if (!checkpointed) return@synchronized abortBeforeWrite("STORAGE_ERROR", before)
 
         if (!isCurrentSafely(isCurrent)) {
-            return@synchronized settingOutcome("failed", reason = "READ_FAILED")
+            return@synchronized abortBeforeWrite("READ_FAILED")
         }
         if (!mapIsActive(mapPath)) {
-            return@synchronized settingOutcome("failed", reason = "BOUNDARY_MAP_REQUIRED")
+            return@synchronized abortBeforeWrite("BOUNDARY_MAP_REQUIRED")
         }
         val immediatelyBeforeWrite = readBoundaryOrNull()
-            ?: return@synchronized settingOutcome("failed", reason = "READ_FAILED")
+            ?: return@synchronized abortBeforeWrite("READ_FAILED")
         if (!mapIsActive(mapPath)) {
-            return@synchronized settingOutcome("failed", immediatelyBeforeWrite, "BOUNDARY_MAP_REQUIRED")
+            return@synchronized abortBeforeWrite("BOUNDARY_MAP_REQUIRED", immediatelyBeforeWrite)
         }
         if (!isCurrentSafely(isCurrent)) {
-            return@synchronized settingOutcome("failed", immediatelyBeforeWrite, "READ_FAILED")
+            return@synchronized abortBeforeWrite("READ_FAILED", immediatelyBeforeWrite)
         }
         if (immediatelyBeforeWrite == target) {
             return@synchronized settingOutcome("applied", immediatelyBeforeWrite)
@@ -257,13 +266,13 @@ internal class TemporaryPlayBoundary(
 
         val intent = reserved.copy(setterBoot = boot)
         if (!save(ledger.withRecord(key, intent))) {
-            return@synchronized settingOutcome("failed", immediatelyBeforeWrite, "STORAGE_ERROR")
+            return@synchronized abortBeforeWrite("STORAGE_ERROR", immediatelyBeforeWrite)
         }
         if (!mapIsActive(mapPath)) {
-            return@synchronized settingOutcome("failed", immediatelyBeforeWrite, "BOUNDARY_MAP_REQUIRED")
+            return@synchronized abortBeforeWrite("BOUNDARY_MAP_REQUIRED", immediatelyBeforeWrite)
         }
         if (!isCurrentSafely(isCurrent)) {
-            return@synchronized settingOutcome("failed", immediatelyBeforeWrite, "READ_FAILED")
+            return@synchronized abortBeforeWrite("READ_FAILED", immediatelyBeforeWrite)
         }
         try {
             device.writeBoundary(target)
