@@ -41,6 +41,7 @@ internal data class ConfigurationAttempt(
     val retryIds: Set<String> = emptySet(),
     val bootReapply: Boolean = false,
     val retryMapOnDelivery: Boolean = false,
+    val boundaryWrite: BoundaryWrite = BoundaryWrite.ALLOW,
     // Only a live, superseded operation resumes automatically. A restored crash
     // still requires Retry. Preserve the original write mode across an SDK rebind.
     val resume: ConfigurationResume? = null,
@@ -51,6 +52,16 @@ internal data class ConfigurationAttempt(
 
     val waitingForBoundaryRestart: Boolean
         get() = results.optJSONObject("temporaryPlayBoundary")?.optString("status") == "waiting"
+
+    val requiresBoundaryReceipt: Boolean
+        get() {
+            if (boundaryWrite == BoundaryWrite.VERIFY_RECEIPT) return true
+            val result = results.optJSONObject("temporaryPlayBoundary") ?: return false
+            return when (result.optString("status")) {
+                "applied", "waiting" -> true
+                else -> result.optString("reason") == "BOUNDARY_READBACK_MISMATCH"
+            }
+        }
 
     val needsRetry: Boolean
         get() = status == "interrupted" || (status == "complete" && results.keys().asSequence().any {
@@ -65,6 +76,8 @@ internal data class ConfigurationAttempt(
         .put("boot_count", bootCount)
         .put("retry_ids", JSONArray(retryIds))
         .put("retry_map_on_delivery", true.takeIf { retryMapOnDelivery })
+        // A later map failure or interrupted Retry can replace the original boundary outcome.
+        .put("boundary_receipt_required", true.takeIf { requiresBoundaryReceipt })
 
     companion object {
         fun restore(json: JSONObject): ConfigurationAttempt {
@@ -77,6 +90,8 @@ internal data class ConfigurationAttempt(
                 results = json.getJSONObject("results"),
                 retryIds = (0 until retryIds.length()).map(retryIds::getString).toSet(),
                 retryMapOnDelivery = json.optBoolean("retry_map_on_delivery"),
+                boundaryWrite = if (json.optBoolean("boundary_receipt_required")) BoundaryWrite.VERIFY_RECEIPT
+                    else BoundaryWrite.ALLOW,
             )
         }
     }
@@ -132,8 +147,10 @@ internal data class ConfigurationPackageDependencies(
     val importLbeMap: (String) -> LbeMapImportResult = { LbeMapImportResult.FAILED },
     val activeLbeMap: (String) -> ActiveLbeMap = { ActiveLbeMap.UNKNOWN },
     val cancelLbeMapTransfer: (ConfigurationVersion?) -> Unit = {},
-    val applyTemporaryBoundary: (ConfigurationVersion, Boolean, String, () -> Boolean, () -> Boolean) -> JSONObject =
-        { _, _, _, _, _ -> settingOutcome("unsupported", reason = "UNSUPPORTED") },
+    val applyTemporaryBoundary: (ConfigurationVersion, Boolean, String, BoundaryWrite, () -> Boolean, () -> Boolean) -> JSONObject =
+        { _, _, _, _, _, _ -> settingOutcome("unsupported", reason = "UNSUPPORTED") },
+    val restorePendingBoundary: (ConfigurationVersion, Int) -> JSONObject =
+        { _, _ -> settingOutcome("failed", reason = "STORAGE_ERROR") },
 )
 
 internal enum class ConfigurationApplyStatus {
@@ -148,6 +165,7 @@ internal data class ConfigurationScreenState(
     val applyStatus: ConfigurationApplyStatus?,
     val waitingHomeAppPackage: String?,
     val canReapply: Boolean,
+    val reapplyMayRestart: Boolean,
 )
 
 /** The process owns one apply worker, independent of WebSocket and Service lifetimes. */
@@ -410,7 +428,13 @@ internal class ConfigurationPackageController(
     private fun savePolicy(policy: Policy, resetJournal: Boolean): Boolean {
         // A read error can be temporary. Only replace an unreadable journal after a format error.
         if (resetJournal && journal == null && !journalCorrupt) return false
-        val nextJournal = if (resetJournal) ConfigurationJournal() else journal
+        val base = if (resetJournal) ConfigurationJournal() else journal
+        // A failed assignment save had no durable attempt. Once storage recovers, remember the
+        // failure so automatic map recovery still requires confirmation for a first boundary change.
+        val failedSave = reported?.takeIf {
+            assignment?.cached == false && it.version == policy.version && policy.values.has("temporaryPlayBoundary")
+        }
+        val nextJournal = if (failedSave == null) base else base?.withAttempt(failedSave.copy(retryMapOnDelivery = true))
         val saved = try {
             dependencies.writePolicy(policy.encode(boot), nextJournal?.encode())
         } catch (_: Exception) {
@@ -418,14 +442,14 @@ internal class ConfigurationPackageController(
         }
         if (!saved) {
             dependencies.logJournalError("Could not save the configuration package")
-        } else if (resetJournal) {
+        } else if (resetJournal || failedSave != null) {
             journal = nextJournal
             journalCorrupt = false
         }
         return saved
     }
 
-    fun reapply(expected: ConfigurationVersion, onFinished: (Boolean) -> Unit) {
+    fun reapply(expected: ConfigurationVersion, confirmBoundaryWrite: Boolean = false, onFinished: (Boolean) -> Unit) {
         worker.execute {
             val journalLoaded = reloadJournal()
             val selected = assignment
@@ -435,7 +459,7 @@ internal class ConfigurationPackageController(
                 applyScalars != null &&
                     startAttempt(
                         policy, journal?.find(expected), null, applyScalars,
-                        overwriteScalars = true, forceMapRecovery = true,
+                        overwriteScalars = true, forceMapRecovery = true, allowBoundaryWrite = confirmBoundaryWrite,
                     ) {
                         assignment?.token === selected.token
                     }
@@ -461,7 +485,13 @@ internal class ConfigurationPackageController(
     private fun loadJournal(): ConfigurationJournal? {
         journalCorrupt = false
         return try {
-            dependencies.readJournal()?.let(ConfigurationJournal::restore) ?: ConfigurationJournal()
+            val restored = dependencies.readJournal()?.let(ConfigurationJournal::restore) ?: ConfigurationJournal()
+            val waiting = restored.latest?.takeIf { it.bootCount == boot && it.waitingForBoundaryRestart } ?: return restored
+            restored.withAttempt(waiting.copy(
+                boundaryWrite = BoundaryWrite.VERIFY_RECEIPT,
+                results = JSONObject(waiting.results.toString())
+                    .put("temporaryPlayBoundary", dependencies.restorePendingBoundary(waiting.version, boot)),
+            ))
         } catch (_: JSONException) {
             journalCorrupt = true
             dependencies.logJournalError("Invalid configuration package state; waiting for a policy delivery")
@@ -492,6 +522,7 @@ internal class ConfigurationPackageController(
         val next = ConfigurationScreenState(
             policy.groupKnown, policy.groupName, policy.version, policy.deployedAtMillis, applyStatus,
             waitingHomeAppPackage, canReapply(policy),
+            reapplyMayRestart = policy.values.has("temporaryPlayBoundary") && attempt?.requiresBoundaryReceipt != true,
         )
         if (screenState == next) return
         screenState = next
@@ -617,6 +648,7 @@ internal class ConfigurationPackageController(
         retainedIpd: JSONObject? = null,
         forceMapRecovery: Boolean = false,
         retainWifiForMapResume: Boolean = false,
+        allowBoundaryWrite: Boolean = previous == null || retryId != null,
         isCurrent: () -> Boolean,
     ): Boolean {
         val version = checkNotNull(policy.version)
@@ -657,6 +689,11 @@ internal class ConfigurationPackageController(
                 retainedIpd?.let { put("ipd", it) }
             },
             bootReapply = bootReapply,
+            boundaryWrite = when {
+                previous?.requiresBoundaryReceipt == true -> BoundaryWrite.VERIFY_RECEIPT
+                allowBoundaryWrite -> BoundaryWrite.ALLOW
+                else -> BoundaryWrite.REQUIRE_RETRY
+            },
         )
         try {
             if (!persist(attempt)) {
@@ -766,9 +803,14 @@ internal class ConfigurationPackageController(
             if (!isCurrent() || !sdkIsCurrent()) throw StaleConfigurationException()
         }
         fun activeMap(file: File): ActiveLbeMap {
-            checkCurrent()
-            val state = dependencies.activeLbeMap(file.absolutePath)
-            checkCurrent()
+            val attempts = if (managesBoundary) 3 else 1
+            var state = ActiveLbeMap.UNKNOWN
+            for (attempt in 1..attempts) {
+                checkCurrent()
+                state = dependencies.activeLbeMap(file.absolutePath)
+                checkCurrent()
+                if (state != ActiveLbeMap.UNKNOWN) break
+            }
             return state
         }
         fun verified(file: File) = LbeOutcome(
@@ -783,10 +825,13 @@ internal class ConfigurationPackageController(
         val acquisition = dependencies.acquireLbeMap(descriptor, transfer, version, isCurrent)
         checkCurrent()
         val file = acquisition.file
-        // Importing even the active map can reset the temporary boundary on PICO.
-        // Check the verified ZIP on every boundary deployment, including boot and Retry.
-        if ((managesBoundary || (canReuse && acquisition.verifiedCacheHit)) && activeMap(file) == ActiveLbeMap.MATCH) {
-            return verified(file)
+        if (managesBoundary || (canReuse && acquisition.verifiedCacheHit)) {
+            val state = activeMap(file)
+            if (state == ActiveLbeMap.MATCH) return verified(file)
+            // Import can reset the boundary. Require positive evidence that this ZIP is not active.
+            if (managesBoundary && state != ActiveLbeMap.DIFFERENT && state != ActiveLbeMap.MODE_OFF) {
+                return LbeOutcome(settingOutcome("failed", descriptor.toJson(), "MAP_VERIFICATION_UNAVAILABLE"))
+            }
         }
         when (dependencies.importLbeMap(file.absolutePath)) {
             LbeMapImportResult.FAILED -> return LbeOutcome(settingOutcome("failed", reason = "MAP_IMPORT_FAILED"))
@@ -812,7 +857,7 @@ internal class ConfigurationPackageController(
         val reason = when (state) {
             ActiveLbeMap.MATCH -> return verified(file)
             ActiveLbeMap.DIFFERENT -> "MAP_ACTIVE_MISMATCH"
-            ActiveLbeMap.MODE_OFF, ActiveLbeMap.UNKNOWN -> "MAP_VERIFICATION_UNAVAILABLE"
+            ActiveLbeMap.MODE_OFF, ActiveLbeMap.UNKNOWN, ActiveLbeMap.UNRECOGNIZED_RESULT -> "MAP_VERIFICATION_UNAVAILABLE"
         }
         val modeResult = if (state == ActiveLbeMap.MODE_OFF) settingOutcome("failed", false, "READBACK_MISMATCH")
             else settingOutcome("failed", mode.opt("value"), reason)
@@ -896,6 +941,8 @@ internal class ConfigurationPackageController(
         return ConfigurationAttempt(
             checkNotNull(policy.version), boot, status = "interrupted", results = results,
             retryIds = previous?.retryIds.orEmpty(),
+            boundaryWrite = if (previous?.requiresBoundaryReceipt == true) BoundaryWrite.VERIFY_RECEIPT
+                else BoundaryWrite.REQUIRE_RETRY,
         )
     }
 
@@ -933,16 +980,18 @@ internal class ConfigurationPackageController(
             return
         }
         val target = policy.values.opt(key)
+        var boundaryWrite = attempt.boundaryWrite
         val result = when {
             target !is Boolean -> settingOutcome("failed", reason = "INVALID_VALUE")
             verifiedMapPath == null -> settingOutcome("failed", reason = "BOUNDARY_MAP_REQUIRED")
             else -> try {
-                dependencies.applyTemporaryBoundary(attempt.version, target, verifiedMapPath, current) {
+                dependencies.applyTemporaryBoundary(attempt.version, target, verifiedMapPath, boundaryWrite, current) {
                     // The firmware can reboot inside the SDK call. Publish the other
                     // completed settings and the pending restart before giving it control.
                     val waiting = JSONObject(attempt.results.toString())
                         .put(key, settingOutcome("waiting", target, "BOUNDARY_RESTART_PENDING"))
-                    current() && persist(attempt.copy(results = waiting))
+                    boundaryWrite = BoundaryWrite.VERIFY_RECEIPT
+                    current() && persist(attempt.copy(results = waiting, boundaryWrite = boundaryWrite))
                 }
             } catch (failure: Exception) {
                 settingsFailureOutcome(failure, "WRITE_FAILED")
@@ -950,7 +999,8 @@ internal class ConfigurationPackageController(
                 settingsFailureOutcome(failure, "WRITE_FAILED")
             }
         }
-        finish(attempt.copy(results = JSONObject(attempt.results.toString()).put(key, result)), publishResult = policyCurrent())
+        finish(attempt.copy(results = JSONObject(attempt.results.toString()).put(key, result), boundaryWrite = boundaryWrite),
+            publishResult = policyCurrent())
     }
 
     private fun saveJournal(updated: ConfigurationJournal): Boolean {
@@ -1055,8 +1105,9 @@ private fun productionDependencies(context: Context): ConfigurationPackageDepend
                 ?.let { PicoDeviceSettings(context, it).activeLbeMap(path) } ?: ActiveLbeMap.UNKNOWN
         },
         cancelLbeMapTransfer = lbeMapStore::cancelLbeMapTransfer,
-        applyTemporaryBoundary = { version, target, mapPath, isCurrent, onRestartPending ->
-            boundary.apply(version, boot, target, mapPath, isCurrent, onRestartPending)
+        applyTemporaryBoundary = { version, target, mapPath, write, isCurrent, onRestartPending ->
+            boundary.apply(version, boot, target, mapPath, write, isCurrent, onRestartPending)
         },
+        restorePendingBoundary = boundary::restorePendingRestart,
     )
 }

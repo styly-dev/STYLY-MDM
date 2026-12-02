@@ -90,6 +90,7 @@ class TemporaryPlayBoundaryTest {
         assertEquals("waiting", result.optString("status"))
         assertEquals("BOUNDARY_RESTART_PENDING", result.optString("reason"))
         assertEquals("waiting", sameBoot.optString("status"))
+        assertTrue(sameBoot.getBoolean("value"))
         assertEquals("applied", newBoot.optString("status"))
         assertEquals(1, harness.device.writeCalls)
     }
@@ -213,7 +214,7 @@ class TemporaryPlayBoundaryTest {
             boot: Int = 0,
             target: Boolean,
             checkpoint: () -> Boolean = { true },
-        ) = controller.apply(version, boot, target, MAP_PATH, { true }, checkpoint)
+        ) = controller.apply(version, boot, target, MAP_PATH, BoundaryWrite.ALLOW, { true }, checkpoint)
     }
 
     private class FakeStore : TemporaryPlayBoundaryStore {

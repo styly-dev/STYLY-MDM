@@ -23,6 +23,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.IdRes
 import androidx.annotation.StringRes
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.text.buildSpannedString
 import androidx.core.text.color
@@ -232,20 +233,31 @@ class SettingsActivity : AppCompatActivity() {
         val waitingHomeAppText = state?.waitingHomeAppPackage?.let {
             getString(R.string.configuration_waiting_for_home_app, it)
         }
-        val statusText = listOfNotNull(statusTextRes?.let { getString(it) }, waitingHomeAppText).joinToString("\n")
+        val boundaryHint = if (status == ConfigurationApplyStatus.INCOMPLETE && state.reapplyMayRestart)
+            getString(R.string.configuration_reapply_boundary_hint) else null
+        val statusText = listOfNotNull(statusTextRes?.let { getString(it) }, waitingHomeAppText, boundaryHint).joinToString("\n")
         configurationApplyStatus.visibility = if (statusText.isNotEmpty()) View.VISIBLE else View.GONE
         configurationApplyStatus.text = statusText
         reapplyButton.visibility = if (version != null && status != null) View.VISIBLE else View.GONE
         reapplyButton.isEnabled = state?.canReapply == true && !reapplyPending
         reapplyButton.setOnClickListener {
-            if (version != null && !reapplyPending) reapplyConfiguration(version)
+            if (version == null || reapplyPending) return@setOnClickListener
+            if (state.reapplyMayRestart) {
+                AlertDialog.Builder(this)
+                    .setMessage(R.string.configuration_confirm_boundary_restart)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.configuration_reapply) { _, _ -> reapplyConfiguration(version, true) }
+                    .show()
+            } else {
+                reapplyConfiguration(version, false)
+            }
         }
     }
 
-    private fun reapplyConfiguration(version: ConfigurationVersion) {
+    private fun reapplyConfiguration(version: ConfigurationVersion, confirmBoundaryWrite: Boolean) {
         reapplyPending = true
         reapplyButton.isEnabled = false
-        configurationController.reapply(version) { started ->
+        configurationController.reapply(version, confirmBoundaryWrite) { started ->
             runOnUiThread {
                 reapplyPending = false
                 if (configurationVisible) {

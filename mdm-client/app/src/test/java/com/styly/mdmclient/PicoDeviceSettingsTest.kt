@@ -78,7 +78,7 @@ class PicoDeviceSettingsTest {
         assertEquals(ActiveLbeMap.MODE_OFF, inspectActiveLbeMap({ false }) { error("unexpected comparison") })
         assertEquals(ActiveLbeMap.MATCH, inspectActiveLbeMap({ true }) { 0 })
         assertEquals(ActiveLbeMap.DIFFERENT, inspectActiveLbeMap({ true }) { 1 })
-        assertEquals(ActiveLbeMap.UNKNOWN, inspectActiveLbeMap({ true }) { -2 })
+        assertEquals(ActiveLbeMap.UNRECOGNIZED_RESULT, inspectActiveLbeMap({ true }) { -2 })
         assertEquals(ActiveLbeMap.UNKNOWN, inspectActiveLbeMap({ true }) { throw NoSuchMethodError() })
         assertEquals(ActiveLbeMap.UNKNOWN, inspectActiveLbeMap({ throw java.util.concurrent.TimeoutException() }) { 0 })
     }

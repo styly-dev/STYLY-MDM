@@ -120,6 +120,8 @@ internal interface TemporaryPlayBoundaryDevice {
     fun writeBoundary(target: Boolean)
 }
 
+internal enum class BoundaryWrite { ALLOW, REQUIRE_RETRY, VERIFY_RECEIPT }
+
 /** Applies PICO's reboot-delayed temporary play-boundary switch at most once per package revision. */
 internal class TemporaryPlayBoundary(
     private val store: TemporaryPlayBoundaryStore,
@@ -133,11 +135,26 @@ internal class TemporaryPlayBoundary(
         PicoTemporaryPlayBoundaryDevice(context),
     )
 
+    /** Only an acknowledged SDK call can still be waiting on this same boot after a process restart. */
+    fun restorePendingRestart(version: ConfigurationVersion, boot: Int): JSONObject = synchronized(LOCK) {
+        val record = try {
+            store.read()?.revisions?.get(revisionKey(version))
+        } catch (_: Exception) {
+            null
+        }
+        when {
+            record == null -> settingOutcome("failed", reason = "STORAGE_ERROR")
+            record.setterBoot == boot && record.setterReturned -> settingOutcome("waiting", record.target, "BOUNDARY_RESTART_PENDING")
+            else -> settingOutcome("failed", reason = "WRITE_FAILED")
+        }
+    }
+
     fun apply(
         version: ConfigurationVersion,
         boot: Int,
         target: Boolean,
         mapPath: String,
+        write: BoundaryWrite,
         isCurrent: () -> Boolean,
         onRestartPending: () -> Boolean,
     ): JSONObject = synchronized(LOCK) {
@@ -152,6 +169,9 @@ internal class TemporaryPlayBoundary(
         }
         val key = revisionKey(version)
         val existing = ledger.revisions[key]
+        if (existing == null && write == BoundaryWrite.VERIFY_RECEIPT) {
+            return@synchronized settingOutcome("failed", reason = "STORAGE_ERROR")
+        }
         if (existing != null && existing.target != target) {
             return@synchronized settingOutcome("failed", reason = "BOUNDARY_READBACK_MISMATCH")
         }
@@ -174,7 +194,7 @@ internal class TemporaryPlayBoundary(
             if (existing.setterBoot == boot) {
                 return@synchronized if (existing.setterReturned) {
                     // The SDK call returned, but this switch is not verified until a later boot.
-                    settingOutcome("waiting", actual, "BOUNDARY_RESTART_PENDING")
+                    settingOutcome("waiting", target, "BOUNDARY_RESTART_PENDING")
                 } else {
                     // An intent was persisted, but no successful SDK return was recorded. Never retry it.
                     settingOutcome("failed", actual, "WRITE_FAILED")
@@ -200,6 +220,9 @@ internal class TemporaryPlayBoundary(
                 return@synchronized settingOutcome("failed", before, "STORAGE_ERROR")
             }
             return@synchronized settingOutcome("applied", before)
+        }
+        if (write == BoundaryWrite.REQUIRE_RETRY) {
+            return@synchronized settingOutcome("failed", before, "BOUNDARY_RETRY_REQUIRED")
         }
 
         // Consume the revision before the controller checkpoint. A failure before the SDK call

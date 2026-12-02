@@ -74,13 +74,13 @@ internal enum class LbeMapImportResult {
     ACCEPTED, FAILED, CALLBACK_TIMEOUT,
 }
 
-internal enum class ActiveLbeMap { MATCH, DIFFERENT, MODE_OFF, UNKNOWN }
+internal enum class ActiveLbeMap { MATCH, DIFFERENT, MODE_OFF, UNKNOWN, UNRECOGNIZED_RESULT }
 
 internal fun inspectActiveLbeMap(readMode: () -> Boolean, compareZip: () -> Int): ActiveLbeMap = try {
     if (!readMode()) ActiveLbeMap.MODE_OFF else when (compareZip()) {
         0 -> ActiveLbeMap.MATCH
         1 -> ActiveLbeMap.DIFFERENT
-        else -> ActiveLbeMap.UNKNOWN
+        else -> ActiveLbeMap.UNRECOGNIZED_RESULT
     }
 } catch (_: Exception) {
     ActiveLbeMap.UNKNOWN

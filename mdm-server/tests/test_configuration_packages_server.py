@@ -417,6 +417,22 @@ def test_temporary_play_boundary_report_reasons_are_normalized_only_for_that_key
         "temporaryPlayBoundary": {"status": "waiting", "reason": "BOUNDARY_RESTART_PENDING"},
     }
 
+    report["status"] = "complete"
+    report["results"] = {
+        "temporaryPlayBoundary": {
+            "status": "failed", "reason": "BOUNDARY_RETRY_REQUIRED",
+        },
+        "brightness": {
+            "status": "failed", "reason": "BOUNDARY_RETRY_REQUIRED",
+        },
+    }
+    assert configuration_packages.public_configuration_state(report)["results"] == {
+        "temporaryPlayBoundary": {
+            "status": "failed", "reason": "BOUNDARY_RETRY_REQUIRED",
+        },
+        "brightness": {"status": "failed"},
+    }
+
     for reason, value in (("BOUNDARY_MAP_REQUIRED", True), ("BOUNDARY_READBACK_MISMATCH", False)):
         report["status"] = "complete"
         report["results"] = {"temporaryPlayBoundary": {"status": "failed", "value": value, "reason": reason}}
