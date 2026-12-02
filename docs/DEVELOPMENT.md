@@ -381,12 +381,17 @@ saved write record before continuing to report a pending headset restart.
 A previously handled change is verified without writing it again. If its
 value still differs, deploy a new revision to authorize another change.
 
+If the client stops before calling PICO, it can cancel the write reservation
+made by that attempt. After the cancellation is saved, **Retry** on that
+headset can apply the same revision after restart confirmation. The client
+checks LBE and the active map again. If the call may have started or the
+reservation state cannot be verified, recovery only checks the value.
+
 After a failed or interrupted attempt, the client can resume the map transfer
-automatically. If the boundary still needs its first change, the console
-and headset ask the operator to confirm the restart using **Retry** or
-**Reapply settings**. A new deployment keeps its normal first delivery,
-including when an offline headset reconnects. Earlier package-capable
-clients that do not implement this setting report it as unsupported.
+automatically. Its first boundary change still requires operator confirmation
+through **Retry** or **Reapply settings**. A new deployment keeps its normal
+first delivery, including when an offline headset reconnects. Earlier
+package-capable clients that do not implement this setting report it as unsupported.
 
 Unenroll headsets from PICO Business Device Manager before managing them with
 MDM. In testing, BDM reapplied its sleep policy after Wi-Fi connected.
