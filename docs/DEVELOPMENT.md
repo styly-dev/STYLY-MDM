@@ -290,6 +290,8 @@ uploaded map. **Off** preserves the package's map selection and any ZIP
 already on the headset. PICO can open map setup when LBE is re-enabled
 without importing a ZIP, even when an earlier ZIP remains on the headset. Deploy map changes
 before a session and confirm that the headset can locate itself at the venue.
+If the console shows that the selected ZIP is missing from the map library,
+upload it again or select an available ZIP before deploying.
 
 The server accepts standard LBE ZIPs up to 512 MiB and stores them by SHA-256
 under `lbe-maps/` in the MDM data directory. The server deduplicates matching
@@ -328,13 +330,16 @@ The client verifies the complete ZIP before importing it through TobService
 from `/sdcard/maps/styly-mdm/`. After import acceptance it applies and reads
 back LBE On using the current SDK connection, then compares the active map to
 that exact local ZIP with `isMapInEffect` (0 for the active ZIP and 1 for
-another map on PUI 5.15.7). A previous successful attempt for the same package
-can skip import only after the same live check confirms LBE On and a matching
-cached ZIP. If the file is missing, the map differs or the pre-import comparison is
-unavailable, the client uses the verified acquisition/import path. An explicit
-Retry or headset Reapply forces import for deployments without a managed
-temporary play boundary. With the boundary managed, every attempt checks the
-selected ZIP before importing. Importing an already active map can reset the boundary.
+another map on PUI 5.15.7). When the boundary is unmanaged, a previously
+applied map can be reused if the cached ZIP matches the active map. An
+explicit Retry or headset Reapply imports it again.
+
+When the package also manages the temporary play boundary, importing the
+active map can reset that boundary. The client imports only when LBE is off
+or PICO identifies a different map. It tries an unavailable SDK read up to
+three times. If the read still fails or PICO returns an unrecognized code,
+the map and boundary are left in place. To initialize a headset whose active
+map cannot be identified, deploy the map with LBE On first, then add the boundary.
 
 An invalid map descriptor reports `INVALID_VALUE`. If the import succeeds but
 the required LBE On step fails, the map reports `MAP_MODE_NOT_APPLIED` and the
@@ -371,10 +376,17 @@ is active and the selected ZIP matches PICO's current map. An unavailable or
 different map blocks the switch. Before a change, the client records the
 deployment revision on the headset and reports **Waiting for restart**. After
 boot, it checks the active map and reads the switch again. A matching readback
-completes that deployment. Reconnect, Retry, and headset Reapply only verify a
-previously handled boundary. If the value still differs, deploy a new revision
-to authorize another change. Older package-capable clients report the new
-setting as unsupported.
+completes that deployment. If only the MDM process restarts, it checks the
+saved write record before continuing to report a pending headset restart.
+A previously handled change is verified without writing it again. If its
+value still differs, deploy a new revision to authorize another change.
+
+After a failed or interrupted attempt, the client can resume the map transfer
+automatically. If the boundary still needs its first change, the console
+and headset ask the operator to confirm the restart using **Retry** or
+**Reapply settings**. A new deployment keeps its normal first delivery,
+including when an offline headset reconnects. Earlier package-capable
+clients that do not implement this setting report it as unsupported.
 
 Unenroll headsets from PICO Business Device Manager before managing them with
 MDM. In testing, BDM reapplied its sleep policy after Wi-Fi connected.
@@ -473,7 +485,7 @@ and on package changes. Native clients can connect without an Origin header.
 | `GET`, `POST /api/group-package/deploy?name=...&package_id=...` | GET previews the deployment scope and whether it uses the current deployed version. An empty `package_id=` previews clearing management for the group and sets `clear` to true. The preview includes the current deployment's `wifi_mode`. POST accepts `expected_impact` from the preview, commits the group reference and any new deployment revision together, and returns the committed `GROUP_LIST` snapshot. A package that has never been deployed returns 409. |
 | `POST /api/package-retry` | Requests Retry for a currently assigned and online `device_id` with its current `package_id` and `revision`. |
 | `CONFIGURATION_POLICY` | Server to canonical `configuration_packages_v1` or `configuration_summary_v1` clients. Includes `package_id` and the group's active deployment `revision` (a null pair means no effective deployment for the client). Package-capable clients receive managed `settings` and explicit `retry_id` values. Clients with summary capability also receive nullable `group_name` and `deployed_at_ms` (Unix epoch milliseconds). Summary-only clients receive empty `settings`. For a managed venue ZIP, clients advertising `configuration_lbe_map_v1` receive the same-origin `lbe_map_download` path and `lbe_map_token` bearer credential outside `settings`. |
-| `REGISTER` and `CONFIGURATION_STATE` | The secret-free `configuration_state` has `package_id`, `revision`, `status` (`applying`, `complete`, `interrupted`) and per-setting `results`. A missing `startupApp` reports `status: "waiting"` and `reason: "APP_NOT_INSTALLED"` after PICO accepts the default Home setting. A disabled `startupApp` reports `status: "failed"` and `reason: "APP_DISABLED"`. Both report the requested package name as `value`. A `complete` attempt may contain a waiting result. For `temporaryPlayBoundary`, `waiting` with `BOUNDARY_RESTART_PENDING` means the headset will verify the requested boolean after restart. `BOUNDARY_MAP_REQUIRED` blocks an operation when the selected active map cannot be confirmed. `BOUNDARY_READBACK_MISMATCH` reports a handled revision whose current value differs. Successful IPD calls report `ACCEPTED_UNVERIFIED`. Clients report `MAP_ACTIVE_VERIFIED` only after confirming LBE On and the requested ZIP. While the report is unknown, including before restoring a cached attempt, the client omits the field in `REGISTER` and sends no `CONFIGURATION_STATE` update. An explicit null clears the previous report after a durable release or when a durable first assignment is waiting for application. |
+| `REGISTER` and `CONFIGURATION_STATE` | The secret-free `configuration_state` has `package_id`, `revision`, `status` (`applying`, `complete`, `interrupted`) and per-setting `results`. A missing `startupApp` reports `status: "waiting"` and `reason: "APP_NOT_INSTALLED"` after PICO accepts the default Home setting. A disabled `startupApp` reports `status: "failed"` and `reason: "APP_DISABLED"`. Both report the requested package name as `value`. A `complete` attempt may contain a waiting result. For `temporaryPlayBoundary`, `waiting` with `BOUNDARY_RESTART_PENDING` means the headset will verify the requested boolean after restart. `BOUNDARY_MAP_REQUIRED` blocks an operation when the selected active map cannot be confirmed. `BOUNDARY_RETRY_REQUIRED` requests operator confirmation for the first boundary change after recovery. `BOUNDARY_READBACK_MISMATCH` reports a handled revision whose current value differs. Successful IPD calls report `ACCEPTED_UNVERIFIED`. Clients report `MAP_ACTIVE_VERIFIED` only after confirming LBE On and the requested ZIP. While the report is unknown, including before restoring a cached attempt, the client omits the field in `REGISTER` and sends no `CONFIGURATION_STATE` update. An explicit null clears the previous report after a durable release or when a durable first assignment is waiting for application. |
 | `REGISTER` and `WIFI_CONNECTION` | A canonical client reports `current_wifi` as `{ssid, bssid}` or null. The BSSID may be null. The headset samples while connected every 30 seconds. The server exposes the current connection in `DEVICE_LIST` for that session. |
 | `REGISTER` and `WIFI_STATE` | The device reports Wi-Fi readiness and monitoring in `wifi_state` with `busy`, `available`, `unavailable_reason` and `priority_monitor`. A repeated registration refreshes both reports when supplied. |
 | `GROUP_LIST` and `DEVICE_LIST` | Group messages expose membership, package summaries, assignments, active deployments, and the snapshot's `server_instance_id` and `revision`. Each deployment's `wifi_mode` is `priority`, `android_selection`, or null when Wi-Fi is unmanaged. Online device rows expose package support and the latest report. An offline row is last-known. |

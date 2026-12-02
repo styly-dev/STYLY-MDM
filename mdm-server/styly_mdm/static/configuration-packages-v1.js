@@ -6,6 +6,7 @@
   const MAX_WIFI_NETWORKS = 4;
   const MAX_LBE_MAP_BYTES = 512 * 1024 * 1024;
   const TEMPORARY_BOUNDARY_KEY = 'temporaryPlayBoundary';
+  const MISSING_LBE_MAP_MESSAGE = 'The selected LBE map ZIP is missing from the server library. Upload it again or select another ZIP.';
   const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const WIFI_ANDROID_HELP = 'Android chooses the network. Auto-connect is on for listed SSID and security matches and off for other saved networks.';
   const WIFI_ACTION_ICONS = {
@@ -76,7 +77,7 @@
   }
 
   function isSettingManaged(id, draft) {
-    if (id === 'lbeMap') return draft.lbeMode?.managed === true && draft.lbeMode.value === true;
+    if (id === 'lbeMap') return draft?.lbeMode?.managed === true && draft.lbeMode.value === true;
     return draft[id]?.managed === true;
   }
 
@@ -84,9 +85,15 @@
     return settings?.[TEMPORARY_BOUNDARY_KEY]?.managed === true;
   }
 
-  function temporaryBoundaryReady(settings) {
-    return settings?.lbeMode?.managed === true && settings.lbeMode.value === true &&
-      isSettingManaged('lbeMap', settings) && validLbeMap(settings.lbeMap?.value);
+  function selectedMapMissing(model) {
+    const settings = model?.draft;
+    const selected = settings?.lbeMap?.value;
+    return model?.mapsStatus === 'loaded' && isSettingManaged('lbeMap', settings) && validLbeMap(selected) &&
+      !(model.maps || []).some(map => map.sha256 === selected.sha256);
+  }
+
+  function temporaryBoundaryReady(settings, selectedLbeMapMissing = false) {
+    return !selectedLbeMapMissing && isSettingManaged('lbeMap', settings) && validLbeMap(settings.lbeMap?.value);
   }
 
   function validLbeMap(value) {
@@ -224,7 +231,7 @@
     });
   }
 
-  function buildPayload(sections, draft, saved) {
+  function buildPayload(sections, draft, saved, selectedLbeMapMissing = false) {
     const conflicts = wifiConflicts(draft.wifi);
     if (conflicts.autoReturnWithHidden) {
       throw new Error('Automatic return is not supported with hidden Wi-Fi networks. Turn off auto-return or clear Hidden network.');
@@ -262,6 +269,9 @@
           : payloadValue,
       };
     }
+    if (selectedLbeMapMissing) {
+      throw new Error(MISSING_LBE_MAP_MESSAGE);
+    }
     if (temporaryBoundaryManaged(settings) && !temporaryBoundaryReady(settings)) {
       throw new Error('Temporary play boundary requires managed LBE mode On and a selected, uploaded map ZIP.');
     }
@@ -281,6 +291,15 @@
     return deployment.keys.some(key => ['failed', 'unsupported'].includes(report.results?.[key]?.status));
   }
 
+  function boundaryRetryMayWrite(report, deployment) {
+    if (!deployment?.keys?.includes(TEMPORARY_BOUNDARY_KEY)) return false;
+    const result = report?.results?.[TEMPORARY_BOUNDARY_KEY];
+    const writeAlreadyRecorded = result?.status === 'applied' ||
+      (result?.status === 'waiting' && result.reason === 'BOUNDARY_RESTART_PENDING') ||
+      (result?.status === 'failed' && result.reason === 'BOUNDARY_READBACK_MISMATCH');
+    return !writeAlreadyRecorded;
+  }
+
   function waitingHomeAppDetail(result) {
     return 'App not found on the headset (' + result.value + ').';
   }
@@ -288,8 +307,9 @@
   function temporaryBoundaryReasonDetail(reason) {
     return ({
       BOUNDARY_RESTART_PENDING: 'PICO is restarting to apply the temporary play boundary, then will verify the setting.',
-      BOUNDARY_MAP_REQUIRED: 'LBE mode must be On and this package must manage an uploaded map ZIP. ' +
-        'Correct the package and Save & deploy a new version.',
+      BOUNDARY_RETRY_REQUIRED: 'The temporary play boundary still needs to change. Select Retry when this headset can restart.',
+      BOUNDARY_MAP_REQUIRED: 'Turn LBE On and ensure the selected map is active before applying the boundary. ' +
+        'Retry after fixing the map or mode, or publish a new version if the package needs correction.',
       BOUNDARY_READBACK_MISMATCH: 'The play boundary readback did not match after restart. ' +
         'Retry only checks the current value; publish a new package revision to write it again.',
     })[reason] || '';
@@ -349,6 +369,12 @@
     const boundaryResult = report?.results?.[TEMPORARY_BOUNDARY_KEY];
     if (deployment.keys.includes(TEMPORARY_BOUNDARY_KEY) && matchesDeployment(report, deployment) &&
         boundaryResult?.status === 'waiting' && boundaryResult.reason === 'BOUNDARY_RESTART_PENDING') {
+      const hasOtherFailures = deployment.keys.some(key => key !== TEMPORARY_BOUNDARY_KEY &&
+        ['failed', 'unsupported'].includes(report.results?.[key]?.status));
+      if (hasOtherFailures) {
+        return ['failed', 'Partially applied · Restart pending' + connection,
+          'Some settings failed or are unsupported. ' + temporaryBoundaryReasonDetail(boundaryResult.reason)];
+      }
       return ['pending', 'Waiting for headset restart' + connection,
         temporaryBoundaryReasonDetail(boundaryResult.reason)];
     }
@@ -504,7 +530,7 @@
     switch (item.kind) {
       case 'bool':
         const boundaryDisabled = item.id === TEMPORARY_BOUNDARY_KEY &&
-          (!managed || !temporaryBoundaryReady(model.draft));
+          (!managed || !temporaryBoundaryReady(model.draft, selectedMapMissing(model)));
         return `<div class="settings-radios">${[true, false].map(on =>
           `<label><input type="radio" name="setting-${esc(item.id)}" ${field} value="${on}" ${value === on ? 'checked' : ''} ${boundaryDisabled ? 'disabled' : ''}> ${on ? 'On' : 'Off'}</label>`).join('')}</div>`;
       case 'range': {
@@ -580,7 +606,8 @@
     const entry = draft[item.id];
     const wide = item.kind === 'wifi' || item.kind === 'schedule' || item.kind === 'package';
     const managed = item.kind === 'lbe-map' ? isSettingManaged(item.id, draft) : entry?.managed === true;
-    const boundaryReady = item.id === TEMPORARY_BOUNDARY_KEY && temporaryBoundaryReady(draft);
+    const boundaryReady = item.id === TEMPORARY_BOUNDARY_KEY &&
+      temporaryBoundaryReady(draft, selectedMapMissing(model));
     const label = esc(item.label);
     const manageState = [entry?.managed ? 'checked' : '',
       !entry || item.id === TEMPORARY_BOUNDARY_KEY && !managed && !boundaryReady ? 'disabled' : '']
@@ -829,6 +856,7 @@
       const requestId = model.mapsRequestId = (model.mapsRequestId || 0) + 1;
       model.mapsStatus = 'loading';
       renderLbeMapControl(model);
+      updateActions();
       try {
         const data = await api('/api/lbe-maps');
         if (current !== model || requestId !== model.mapsRequestId ||
@@ -841,6 +869,7 @@
         model.mapsStatus = 'failed';
       }
       renderLbeMapControl(model);
+      updateActions();
     }
 
     function refreshLbeMapLibrary() {
@@ -875,7 +904,7 @@
     }
 
     function updateTemporaryBoundaryControls(model) {
-      const ready = temporaryBoundaryReady(model.draft);
+      const ready = temporaryBoundaryReady(model.draft, selectedMapMissing(model));
       const managed = temporaryBoundaryManaged(model.draft);
       const manage = packagePanel.querySelector(`[data-manage="${TEMPORARY_BOUNDARY_KEY}"]`);
       if (manage) manage.disabled = !managed && !ready;
@@ -1114,6 +1143,9 @@
       else if (catalogState.removed) deployReason = 'Select another package.';
       else if (catalogState.stale) deployReason = 'Reload package before deploying.';
       else if (configurationAvailable === false) deployReason = 'Configuration packages are unavailable. Wait for the server to recover.';
+      else if (selectedMapMissing(model)) {
+        deployReason = MISSING_LBE_MAP_MESSAGE;
+      }
       else if (isSettingManaged('lbeMap', model.draft) && !validLbeMap(model.draft.lbeMap?.value)) deployReason = 'Select a map ZIP before enabling LBE mode.';
       else if (temporaryBoundaryManaged(model.draft) && !temporaryBoundaryReady(model.draft)) {
         deployReason = 'Temporary play boundary requires managed LBE mode On and a selected, uploaded map ZIP.';
@@ -1698,6 +1730,8 @@
       const device = getDevice(deviceId);
       if (device?.device_id !== deviceId || !retryEligible(device, deployment) ||
           !(getGroups()[model.name] || []).includes(deviceId)) return;
+      if (boundaryRetryMayWrite(device.configuration_state, deployment) &&
+          !confirmAction('If Retry changes the temporary play boundary, this headset will restart once. Continue?')) return;
       const key = retryKey(deviceId, deployment);
       const report = JSON.stringify(device.configuration_state);
       if (retrying.has(key)) return;
@@ -1861,7 +1895,7 @@
         if (!name) return;
         let settings;
         try {
-          settings = buildPayload(model.sections, model.draft, model.saved);
+          settings = buildPayload(model.sections, model.draft, model.saved, selectedMapMissing(model));
         } catch (error) {
           model.message = error.message;
           model.error = true;

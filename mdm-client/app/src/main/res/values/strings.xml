@@ -23,6 +23,8 @@
     <string name="configuration_release_unsaved">Could not save the release. Settings may be reapplied after restart.</string>
     <string name="configuration_unsupported">Applying settings is unavailable on this headset</string>
     <string name="configuration_reapply">Reapply settings</string>
+    <string name="configuration_reapply_boundary_hint">Reapply settings to retry. Changing the temporary play boundary restarts this headset once.</string>
+    <string name="configuration_confirm_boundary_restart">If the temporary play boundary changes, this headset will restart once. Reapply settings now?</string>
     <string name="configuration_reapply_unavailable">Could not start reapplying settings. Check the current configuration and try again.</string>
     <string name="permissions_section_label">Permissions</string>
     <string name="permission_details_show">▸ Permission details</string>

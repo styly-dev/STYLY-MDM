@@ -1108,6 +1108,70 @@ test('failed Wi-Fi remains failed and retryable regardless of its reason', () =>
   assert.equal(retryEligible({ ...device, configuration_state: retryableMixed }, deployment), true);
 });
 
+test('a boundary restart wait remains visible beside failures and stays counted as failed', () => {
+  const deployment = { ...d1, keys: ['brightness', 'temporaryPlayBoundary'] };
+  const report = { ...deployment, status: 'complete', results: {
+    brightness: { status: 'failed', reason: 'WRITE_FAILED' },
+    temporaryPlayBoundary: { status: 'waiting', value: true, reason: 'BOUNDARY_RESTART_PENDING' },
+  } };
+  const device = { ...online, configuration_state: report };
+  const outcome = deviceOutcome(device, pkg.package_id, deployment);
+  assert.equal(outcome[0], 'failed');
+  assert.match(outcome[1], /Partially applied · Restart pending/);
+  assert.match(outcome[2], /failed or are unsupported/);
+  assert.match(outcome[2], /restarting/);
+  assert.equal(retryEligible(device, deployment), true);
+  assert.match(deviceOutcome({ ...device, status: 'offline' }, pkg.package_id, deployment)[1], /Offline/);
+  const fixture = createHarness(() => assert.fail('rendering results should not call the API'), { devices: [device] });
+  fixture.broadcast({ assignments: { 'The Lab': pkg.package_id }, deployments: { 'The Lab': deployment } });
+  fixture.controller.renderGroup('The Lab');
+  assert.equal(fixture.groupControls['[data-deployment-count]'].dataset.state, 'failed');
+});
+
+test('Retry confirms a possible temporary boundary write and skips confirmation after mismatch', async () => {
+  const deployment = { ...d1, keys: ['temporaryPlayBoundary'] };
+  const pendingWrite = { ...deployment, status: 'complete', results: {
+    temporaryPlayBoundary: { status: 'failed', reason: 'BOUNDARY_RETRY_REQUIRED' },
+  } };
+  const device = { ...online, configuration_state: pendingWrite };
+  const fixture = createHarness(request => {
+    assert.equal(request.url, '/api/package-retry');
+    return response({ accepted: true });
+  }, { devices: [device], confirm: () => false });
+  fixture.broadcast({ assignments: { 'The Lab': pkg.package_id }, deployments: { 'The Lab': deployment } });
+  fixture.controller.renderGroup('The Lab');
+  await fixture.groupClick('retry');
+  assert.match(fixture.confirmations[0], /changes the temporary play boundary, this headset will restart once/);
+  assert.equal(fixture.requests.filter(request => request.method === 'POST').length, 0,
+    'canceling confirmation does not send Retry');
+
+  device.configuration_state = { ...pendingWrite, results: {
+    temporaryPlayBoundary: { status: 'failed', value: false, reason: 'BOUNDARY_READBACK_MISMATCH' },
+  } };
+  const approve = createHarness(request => {
+    assert.equal(request.url, '/api/package-retry');
+    return response({ accepted: true });
+  }, { devices: [device] });
+  approve.broadcast({ assignments: { 'The Lab': pkg.package_id }, deployments: { 'The Lab': deployment } });
+  approve.controller.renderGroup('The Lab');
+  await approve.groupClick('retry');
+  assert.equal(approve.confirmations.length, 0);
+  assert.equal(approve.requests.filter(request => request.method === 'POST').length, 1);
+
+  device.configuration_state = { ...pendingWrite, results: {
+    temporaryPlayBoundary: { status: 'unsupported', reason: 'UNSUPPORTED' },
+  } };
+  const unsupportedFixture = createHarness(request => {
+    assert.equal(request.url, '/api/package-retry');
+    return response({ accepted: true });
+  }, { devices: [device] });
+  unsupportedFixture.broadcast({ assignments: { 'The Lab': pkg.package_id }, deployments: { 'The Lab': deployment } });
+  unsupportedFixture.controller.renderGroup('The Lab');
+  await unsupportedFixture.groupClick('retry');
+  assert.match(unsupportedFixture.confirmations[0], /changes the temporary play boundary/);
+  assert.equal(unsupportedFixture.requests.filter(request => request.method === 'POST').length, 1);
+});
+
 test('Group Settings keeps only exceptional or switching live notices next to applied results', () => {
   const deployment = { ...d1, keys: ['brightness', 'wifi'] };
   const report = { ...deployment, status: 'complete', results: {
@@ -2321,7 +2385,83 @@ test('a rejected LBE map selection leaves the editor available for correction', 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(fixture.requests.filter(request => request.url === '/api/lbe-maps').length, 1);
   assert.match(fixture.packagePanel.innerHTML, /This ZIP is missing from the server library/);
+  assert.equal(fixture.editorButtons.deploy.disabled, true);
+});
+
+test('a known missing LBE ZIP blocks a map-only deployment and keeps map correction available', async () => {
+  const latest = profile({ itemSections: lbeSections, settings: {
+    lbeMode: { managed: true, value: true }, lbeMap: { managed: true, value: mapReference },
+  } });
+  const fixture = createHarness(({ url, method }) => {
+    if (url === '/api/packages/pkg' && method === 'GET') return response(latest);
+    if (url === '/api/lbe-maps' && method === 'GET') return response({ maps: [] });
+    assert.fail(`Unexpected request: ${method} ${url}`);
+  });
+  await fixture.controller.showPackages('pkg');
+  fixture.openLbe();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fixture.editorButtons.deploy.disabled, true);
+  assert.match(fixture.editorControls['[data-deploy-hint]'].textContent, /missing from the server library/);
+  assert.match(fixture.packagePanel.innerHTML, /Upload ZIP/);
+  assert.match(fixture.packagePanel.innerHTML, /Venue\.zip.*Not in map library/);
+  await fixture.editClick('deploy');
+  assert.equal(fixture.requests.filter(request => request.method === 'POST').length, 0);
+
+  const boundaryPackage = profile({ itemSections: boundarySections, settings: {
+    lbeMode: { managed: true, value: true }, lbeMap: { managed: true, value: mapReference },
+    temporaryPlayBoundary: { managed: true, value: true },
+  } });
+  const boundaryFixture = createHarness(({ url, method }) => {
+    if (url === '/api/packages/pkg' && method === 'GET') return response(boundaryPackage);
+    if (url === '/api/lbe-maps' && method === 'GET') return response({ maps: [] });
+    assert.fail(`Unexpected request: ${method} ${url}`);
+  });
+  await boundaryFixture.controller.showPackages('pkg');
+  boundaryFixture.openLbe();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(boundaryFixture.boundaryFieldset.disabled, true);
+  assert.ok(boundaryFixture.boundaryRadios.every(radio => radio.disabled));
+  assert.equal(boundaryFixture.boundaryManageControl.disabled, false,
+    'the package can still stop managing the boundary');
+  assert.match(boundaryFixture.packagePanel.innerHTML, /Upload ZIP/,
+    'the package can still correct the missing map');
+});
+
+test('map deployment gating updates after a delayed refresh and stays open when the list fails', async () => {
+  const latest = profile({ itemSections: lbeSections, settings: {
+    lbeMode: { managed: true, value: true }, lbeMap: { managed: true, value: mapReference },
+  } });
+  let mapRequests = 0;
+  let resolveMapList;
+  const fixture = createHarness(({ url, method }) => {
+    if (url === '/api/packages/pkg' && method === 'GET') return response(latest);
+    if (url === '/api/lbe-maps' && method === 'GET') {
+      mapRequests++;
+      if (mapRequests === 1) return response({ maps: [mapReference] });
+      if (mapRequests === 2) return new Promise(resolve => { resolveMapList = resolve; });
+      return Promise.reject(new Error('Map library is unavailable'));
+    }
+    assert.fail(`Unexpected request: ${method} ${url}`);
+  });
+  await fixture.controller.showPackages('pkg');
+  fixture.openLbe();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(fixture.editorButtons.deploy.disabled, false);
+
+  const click = fixture.packagePanel.handlers.get('click');
+  const retryButton = { disabled: false };
+  click({ target: { closest: selector => selector === '[data-map-retry]' ? retryButton : null } });
+  await Promise.resolve();
+  assert.equal(fixture.editorButtons.deploy.disabled, false, 'refreshing the list leaves the server as the authority');
+  resolveMapList(response({ maps: [] }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fixture.editorButtons.deploy.disabled, true,
+    'a successful refresh blocks the missing ZIP after rendering finishes');
+
+  click({ target: { closest: selector => selector === '[data-map-retry]' ? retryButton : null } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fixture.editorButtons.deploy.disabled, false,
+    'a failed refresh leaves the server as the authority');
 });
 
 test('a save conflict preserves independent edits and replaces overlapping values with the latest version', async () => {

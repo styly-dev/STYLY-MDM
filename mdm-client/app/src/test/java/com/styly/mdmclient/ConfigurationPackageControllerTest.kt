@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -256,6 +257,144 @@ class ConfigurationPackageControllerTest {
     }
 
     @Test
+    fun `automatic map recovery needs confirmation for a first boundary change`() {
+        val policy = mapPackagePayload().apply { getJSONObject("settings").put("temporaryPlayBoundary", true) }
+        val version = ConfigurationVersion(PACKAGE_ID, REVISION)
+        for (useHeadset in listOf(false, true)) {
+            val device = BoundaryDevice()
+            val boundary = TemporaryPlayBoundary(TemporaryPlayBoundaryFileStore(File(temporary.newFolder(), "ledger")) {}, device)
+            val initial = PackageHarness(boundary = boundary)
+            initial.mapDownloadFailure = RetryableMapDownloadException("expired credential")
+            initial.receiveAndRunWorkers(policy)
+            assertEquals("BOUNDARY_MAP_REQUIRED", initial.boundaryResult().optString("reason"))
+
+            // Recover on a fresh credential, either on the same connection or after a headset restart.
+            val recovered = if (useHeadset) initial.restart(deferSdk = true) else initial
+            recovered.mapDownloadFailure = null
+            recovered.enableSdk()
+            recovered.receiveAndRunWorkers(JSONObject(policy.toString()).put("lbe_map_token", "new-credential"))
+            assertEquals("applied", recovered.attempt()?.results?.getJSONObject("lbeMap")?.getString("status"))
+            assertEquals("BOUNDARY_RETRY_REQUIRED", recovered.boundaryResult().optString("reason"))
+            assertTrue(checkNotNull(recovered.controller.screenSnapshot()).reapplyMayRestart)
+            assertEquals(0, device.writes)
+
+            if (useHeadset) {
+                recovered.controller.reapply(version) { assertTrue(it) }
+                recovered.worker.runAll()
+                assertEquals(0, device.writes)
+                recovered.controller.reapply(version, confirmBoundaryWrite = true) { assertTrue(it) }
+                recovered.worker.runAll()
+            } else {
+                val retry = JSONObject(policy.toString()).put("retry_id", RETRY_ID)
+                recovered.receiveAndRunWorkers(retry)
+                recovered.receiveAndRunWorkers(retry)
+            }
+            assertEquals("BOUNDARY_RESTART_PENDING", recovered.boundaryResult().optString("reason"))
+            assertEquals(1, device.writes)
+            // Older clients could save the pre-restart readback here after retrying another setting.
+            recovered.encodedJournal = JSONArray(checkNotNull(recovered.encodedJournal)).apply {
+                getJSONObject(0).getJSONObject("results").getJSONObject("temporaryPlayBoundary").put("value", false)
+            }.toString()
+            val sameBoot = recovered.restart(bootCount = checkNotNull(recovered.attempt()).bootCount)
+            sameBoot.receiveAndRunWorkers(policy)
+            assertEquals(ConfigurationApplyStatus.WAITING_FOR_RESTART, sameBoot.controller.screenSnapshot()?.applyStatus)
+            assertTrue(sameBoot.boundaryResult().getBoolean("value"))
+            assertEquals(1, device.writes)
+        }
+    }
+
+    @Test
+    fun `recovery after an unsaved assignment checks an equal boundary but defers a change`() {
+        val policy = mapPackagePayload().apply { getJSONObject("settings").put("temporaryPlayBoundary", true) }
+        for (alreadyMatches in listOf(false, true)) {
+            val device = BoundaryDevice().apply { value = alreadyMatches }
+            val store = TemporaryPlayBoundaryFileStore(File(temporary.newFolder(), "ledger")) {}
+            val packages = PackageHarness(boundary = TemporaryPlayBoundary(store, device))
+            packages.policyWritesToFail = 1
+            packages.receiveAndRunWorkers(policy)
+            assertEquals("interrupted", packages.controller.resultSnapshot()?.getString("status"))
+            packages.receiveAndRunWorkers(policy)
+            assertEquals(if (alreadyMatches) "applied" else "failed", packages.boundaryResult().optString("status"))
+            if (!alreadyMatches) assertEquals("BOUNDARY_RETRY_REQUIRED", packages.boundaryResult().optString("reason"))
+            assertEquals(0, device.writes)
+        }
+    }
+
+    @Test
+    fun `a process death before the boundary setter recovers a legacy waiting checkpoint on the same boot`() {
+        val policy = mapPackagePayload().apply { getJSONObject("settings").put("temporaryPlayBoundary", true) }
+        for (loseReceipt in listOf(false, true)) {
+            val ledger = File(temporary.newFolder(), "ledger")
+            val device = BoundaryDevice()
+            val packages = PackageHarness(boundary = TemporaryPlayBoundary(TemporaryPlayBoundaryFileStore(ledger) {}, device))
+            device.onMapCheck = {
+                if (packages.attempt()?.waitingForBoundaryRestart == true) throw SimulatedProcessDeath()
+            }
+            assertThrows(SimulatedProcessDeath::class.java) { packages.receiveAndRunWorkers(policy) }
+            assertTrue(checkNotNull(packages.attempt()).waitingForBoundaryRestart)
+            assertEquals(0, device.writes)
+            packages.encodedJournal = JSONArray(packages.encodedJournal).also {
+                it.getJSONObject(0).remove("boundary_receipt_required")
+            }.toString()
+            if (loseReceipt) assertTrue(ledger.delete())
+            device.onMapCheck = {}
+            val restored = packages.restart(bootCount = 133)
+            restored.receiveAndRunWorkers(policy)
+            assertEquals(if (loseReceipt) "STORAGE_ERROR" else "WRITE_FAILED", restored.boundaryResult().optString("reason"))
+            assertEquals(ConfigurationApplyStatus.INCOMPLETE, restored.controller.screenSnapshot()?.applyStatus)
+            assertTrue(checkNotNull(restored.controller.screenSnapshot()).canReapply)
+            assertTrue(restored.scalarWrites.calls.isEmpty())
+
+            // Even another failed map acquisition must not erase the known claim.
+            restored.cachedMapPath = null
+            restored.mapDownloadFailure = java.io.IOException("HTTP 404")
+            restored.receiveAndRunWorkers(JSONObject(policy.toString()).put("retry_id", RETRY_ID))
+            assertEquals("BOUNDARY_MAP_REQUIRED", restored.boundaryResult().optString("reason"))
+            restored.mapDownloadFailure = null
+            restored.receiveAndRunWorkers(JSONObject(policy.toString()).put("retry_id", REVISION_2))
+            assertEquals(if (loseReceipt) "STORAGE_ERROR" else "BOUNDARY_READBACK_MISMATCH", restored.boundaryResult().optString("reason"))
+            assertEquals(0, device.writes)
+        }
+    }
+
+    @Test
+    fun `a headset reboot inside the setter verifies the result without an SDK return`() {
+        val device = BoundaryDevice()
+        val store = TemporaryPlayBoundaryFileStore(File(temporary.newFolder(), "ledger")) {}
+        val packages = PackageHarness(boundary = TemporaryPlayBoundary(store, device))
+        val policy = mapPackagePayload().apply { getJSONObject("settings").put("temporaryPlayBoundary", true) }
+        device.onWrite = { throw SimulatedProcessDeath() }
+        assertThrows(SimulatedProcessDeath::class.java) { packages.receiveAndRunWorkers(policy) }
+        assertEquals(false, store.read()?.revisions?.values?.single()?.setterReturned)
+        device.value = true
+        val rebooted = packages.restart(deferSdk = true)
+        rebooted.enableSdk()
+        rebooted.receiveAndRunWorkers(policy)
+        assertEquals("applied", rebooted.boundaryResult().optString("status"))
+        assertEquals(1, device.writes)
+    }
+
+    private class SimulatedProcessDeath : Error()
+
+    private class BoundaryDevice : TemporaryPlayBoundaryDevice {
+        var value = false
+        var writes = 0
+        var onMapCheck: () -> Unit = {}
+        var onWrite: () -> Unit = {}
+        override fun activeMap(path: String): ActiveLbeMap {
+            onMapCheck()
+            return ActiveLbeMap.MATCH
+        }
+        override fun readBoundary(): Boolean = value
+        override fun writeBoundary(target: Boolean) {
+            writes++
+            onWrite()
+        }
+    }
+
+    private fun PackageHarness.boundaryResult() = checkNotNull(attempt()).results.getJSONObject("temporaryPlayBoundary")
+
+    @Test
     fun `a requested map imports before LBE mode and blocks a new enable on download failure`() {
         val packages = PackageHarness()
         packages.mapDownloadFailure = java.io.IOException("invalid digest")
@@ -431,6 +570,53 @@ class ConfigurationPackageControllerTest {
             assertEquals("failed", failed.getJSONObject(key).getString("status"))
             assertEquals("MAP_VERIFICATION_UNAVAILABLE", failed.getJSONObject(key).getString("reason"))
         }
+    }
+
+    @Test
+    fun `an uncertain map check never reimports the active map for a managed boundary`() {
+        val packages = PackageHarness()
+        packages.receiveAndRunWorkers(mapPackagePayload())
+        val path = checkNotNull(packages.activeMapPath)
+        val policy = mapPackagePayload().put("revision", REVISION_2)
+        policy.getJSONObject("settings").put("temporaryPlayBoundary", true)
+        packages.mapQueries.clear()
+        packages.onMapQuery = { throw java.util.concurrent.TimeoutException("no PICO callback") }
+        packages.receiveAndRunWorkers(policy)
+
+        val results = checkNotNull(packages.attempt()).results
+        assertEquals("MAP_VERIFICATION_UNAVAILABLE", results.getJSONObject("lbeMap").getString("reason"))
+        assertEquals("BOUNDARY_MAP_REQUIRED", results.getJSONObject("temporaryPlayBoundary").getString("reason"))
+        assertEquals(listOf(path, path, path), packages.mapQueries)
+        assertEquals(1, packages.mapImportCount)
+
+        packages.mapQueries.clear()
+        packages.onMapQuery = {
+            if (packages.mapQueries.size == 1) throw java.util.concurrent.TimeoutException("late PICO callback")
+        }
+        packages.onBoundary = { target, _, _ -> settingOutcome("applied", target) }
+        packages.receiveAndRunWorkers(JSONObject(policy.toString()).put("retry_id", RETRY_ID))
+
+        val recovered = checkNotNull(packages.attempt()).results
+        assertEquals("MAP_ACTIVE_VERIFIED", recovered.getJSONObject("lbeMap").getString("reason"))
+        assertEquals("applied", recovered.getJSONObject("temporaryPlayBoundary").getString("status"))
+        assertEquals(listOf(path, path), packages.mapQueries)
+        assertEquals(1, packages.mapImportCount)
+    }
+
+    @Test
+    fun `an unrecognized map response cannot authorize a boundary deployment to import a ZIP`() {
+        val packages = PackageHarness()
+        packages.scalarWrites.currentValues["lbeMode"] = true
+        packages.mapComparisonCode = 104
+        val policy = mapPackagePayload()
+        policy.getJSONObject("settings").put("temporaryPlayBoundary", false)
+        packages.receiveAndRunWorkers(policy)
+
+        val results = checkNotNull(packages.attempt()).results
+        assertEquals("MAP_VERIFICATION_UNAVAILABLE", results.getJSONObject("lbeMap").getString("reason"))
+        assertEquals("BOUNDARY_MAP_REQUIRED", results.getJSONObject("temporaryPlayBoundary").getString("reason"))
+        assertEquals(1, packages.mapQueries.size)
+        assertEquals(0, packages.mapImportCount)
     }
 
     @Test
@@ -2275,6 +2461,7 @@ class ConfigurationPackageControllerTest {
         val installedHomeApps: MutableSet<String> = mutableSetOf(),
         val disabledHomeApps: MutableSet<String> = mutableSetOf(),
         private val deferredMapWorker: QueueExecutor? = null,
+        private val boundary: TemporaryPlayBoundary? = null,
     ) {
         val worker = QueueExecutor()
         val scalarWrites = ScalarWrites(failedScalars, installedHomeApps, disabledHomeApps)
@@ -2289,6 +2476,7 @@ class ConfigurationPackageControllerTest {
         var activeMapPath: String? = null
         var importChangesActiveMap = true
         val mapQueries = mutableListOf<String>()
+        var mapComparisonCode: Int? = null
         var onMapQuery: (() -> Unit)? = null
         var onMapDownload: ((LbeMapTransfer?) -> Unit)? = null
         var onBoundary: ((Boolean, String, () -> Boolean) -> JSONObject)? = null
@@ -2384,13 +2572,17 @@ class ConfigurationPackageControllerTest {
                     inspectActiveLbeMap({ scalarWrites.currentValues["lbeMode"] == true }) {
                         mapQueries += path
                         onMapQuery?.invoke()
-                        if (activeMapPath == path) 0 else 1
+                        mapComparisonCode ?: if (activeMapPath == path) 0 else 1
                     }
                 },
                 cancelLbeMapTransfer = { keepVersion -> cancelledLbeMapVersions += keepVersion },
-                applyTemporaryBoundary = { _, target, path, current, pending ->
+                applyTemporaryBoundary = { version, target, path, write, current, pending ->
                     check(current())
-                    checkNotNull(onBoundary)(target, path, pending)
+                    boundary?.apply(version, bootCount, target, path, write, current, pending)
+                        ?: checkNotNull(onBoundary)(target, path, pending)
+                },
+                restorePendingBoundary = { version, boot ->
+                    boundary?.restorePendingRestart(version, boot) ?: settingOutcome("failed", reason = "STORAGE_ERROR")
                 },
             ),
             wifi.controller,
@@ -2433,6 +2625,7 @@ class ConfigurationPackageControllerTest {
                 packageStore = packageStore,
                 installedHomeApps = installedHomeApps,
                 disabledHomeApps = disabledHomeApps,
+                boundary = boundary,
             )
             restarted.mapDownloadCount = mapDownloadCount
             restarted.mapImportCount = mapImportCount
