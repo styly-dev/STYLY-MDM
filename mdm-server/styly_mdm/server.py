@@ -1835,10 +1835,14 @@ def _check_deployment_impact(body: dict, token: str) -> None:
 
 
 def _lbe_deployment_details(settings: dict) -> dict:
-    if "lbeMode" not in settings:
-        return {}
-    reference = settings.get("lbeMap")
-    return {"lbe_mode": settings["lbeMode"], "lbe_map_name": reference["name"] if reference else None}
+    details = {}
+    if "lbeMode" in settings:
+        reference = settings.get("lbeMap")
+        details.update({"lbe_mode": settings["lbeMode"],
+                        "lbe_map_name": reference["name"] if reference else None})
+    if "temporaryPlayBoundary" in settings:
+        details["temporary_play_boundary"] = True
+    return details
 
 
 def _editor_package(package_id: str, profile: dict) -> dict:

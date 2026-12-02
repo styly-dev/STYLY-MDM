@@ -391,6 +391,50 @@ def test_public_configuration_state_preserves_lbe_and_ipd_evidence():
     assert configuration_packages.public_configuration_state(report)["results"]["lbeMode"] == report["results"]["lbeMode"]
 
 
+def test_temporary_play_boundary_report_reasons_are_normalized_only_for_that_key():
+    report = {
+        "package_id": str(uuid.uuid4()), "revision": str(uuid.uuid4()), "status": "applying",
+        "results": {
+            "temporaryPlayBoundary": {
+                "status": "waiting", "value": True, "reason": "BOUNDARY_RESTART_PENDING",
+            },
+            "brightness": {"status": "failed", "value": 40, "reason": "BOUNDARY_MAP_REQUIRED"},
+            "allowResetBoundary": {"status": "failed", "value": True, "reason": "WRITE_FAILED"},
+            "startupApp": {"status": "waiting", "value": "com.example.viewer",
+                           "reason": "BOUNDARY_RESTART_PENDING"},
+        },
+    }
+    assert configuration_packages.public_configuration_state(report)["results"] == {
+        "temporaryPlayBoundary": {
+            "status": "waiting", "value": True, "reason": "BOUNDARY_RESTART_PENDING",
+        },
+        "brightness": {"status": "failed", "value": 40},
+    }
+    report["results"] = {"temporaryPlayBoundary": {
+        "status": "waiting", "reason": "BOUNDARY_RESTART_PENDING",
+    }}
+    assert configuration_packages.public_configuration_state(report)["results"] == {
+        "temporaryPlayBoundary": {"status": "waiting", "reason": "BOUNDARY_RESTART_PENDING"},
+    }
+
+    for reason, value in (("BOUNDARY_MAP_REQUIRED", True), ("BOUNDARY_READBACK_MISMATCH", False)):
+        report["status"] = "complete"
+        report["results"] = {"temporaryPlayBoundary": {"status": "failed", "value": value, "reason": reason}}
+        assert configuration_packages.public_configuration_state(report)["results"] == {
+            "temporaryPlayBoundary": {"status": "failed", "value": value, "reason": reason},
+        }
+
+    report["results"] = {"temporaryPlayBoundary": {"status": "unsupported"}}
+    assert configuration_packages.public_configuration_state(report)["results"] == {
+        "temporaryPlayBoundary": {"status": "unsupported"},
+    }
+
+    report["results"] = {"temporaryPlayBoundary": {
+        "status": "applied", "value": True, "reason": "BOUNDARY_RESTART_PENDING",
+    }}
+    assert configuration_packages.public_configuration_state(report)["results"] == {}
+
+
 def test_public_configuration_state_preserves_map_verification_outcomes_and_requested_values():
     reference = {"sha256": "a" * 64, "name": "Studio.zip", "size": 64}
     report = {
@@ -779,6 +823,8 @@ def test_pico_switch_settings_are_optional_and_only_deployed_when_managed(tmp_pa
             }
             for key in switch_keys:
                 assert items[key]["kind"] == "bool" and items[key]["default"] is True
+            assert items["temporaryPlayBoundary"]["kind"] == "bool"
+            assert items["temporaryPlayBoundary"]["default"] is False
             assert "allowResetBoundary" not in items
 
             package = await _deploy_to(session, base, package, _brightness(20), "Studio")
@@ -804,6 +850,79 @@ def test_pico_switch_settings_are_optional_and_only_deployed_when_managed(tmp_pa
                 package = await _deploy(session, base, package, settings=settings)
                 assert package["settings"] == settings
                 assert (await _receive_type(ws, "CONFIGURATION_POLICY"))["settings"] == {"brightness": 20}
+
+    asyncio.run(body())
+
+
+def test_temporary_play_boundary_requires_managed_lbe_and_an_uploaded_map(tmp_path):
+    async def body():
+        async with _running_server(tmp_path, {"Studio": [DEVICE_ID]}) as (session, base):
+            package = await _create(session, base, "Studio")
+            boundary_only = {"temporaryPlayBoundary": {"managed": True, "value": True}}
+            await _deploy(session, base, package, settings=boundary_only, status=400)
+            await _deploy(session, base, package, settings={
+                "temporaryPlayBoundary": {"managed": True, "value": False},
+            }, status=400)
+            await _deploy(session, base, package, settings={
+                **boundary_only,
+                "lbeMode": {"managed": True, "value": True},
+            }, status=400)
+            await _deploy(session, base, package, settings={
+                **boundary_only,
+                "lbeMode": {"managed": True, "value": True},
+                "lbeMap": {"managed": False, "value": {
+                    "sha256": "a" * 64, "name": "Venue.zip", "size": 64,
+                }},
+            }, status=400)
+            await _deploy(session, base, package, settings={
+                "allowResetBoundary": {"managed": True, "value": True},
+            }, status=400)
+
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                archive.writestr("map.json", "{}")
+            content = buffer.getvalue()
+            form = aiohttp.FormData()
+            form.add_field("map", content, filename="Venue.zip", content_type="application/zip")
+            async with session.post(base + "/api/lbe-maps", data=form, headers={"Origin": base}) as response:
+                assert response.status == 200, await response.text()
+                reference = (await response.json())["map"]
+
+            settings = {
+                "brightness": {"managed": True, "value": 30},
+                "lbeMode": {"managed": True, "value": True},
+                "lbeMap": {"managed": True, "value": reference},
+                "temporaryPlayBoundary": {"managed": True, "value": False},
+            }
+            package = await _deploy_to(session, base, package, settings, "Studio")
+            preview = await _request(
+                session, "GET", base, _deployment_path("Studio", package["package_id"]),
+            )
+            assert preview["temporary_play_boundary"] is True
+            assert json.loads(server.build_group_list_msg())["deployments"]["Studio"]["keys"] == [
+                "brightness", "lbeMode", "lbeMap", "temporaryPlayBoundary",
+            ]
+            async with session.ws_connect(base + "/ws/device") as ws:
+                await _register(ws)
+                assert (await _receive_type(ws, "CONFIGURATION_POLICY"))["settings"] == {
+                    "brightness": 30, "lbeMode": True, "lbeMap": reference,
+                    "temporaryPlayBoundary": False,
+                }
+
+                settings["temporaryPlayBoundary"]["value"] = True
+                package = await _deploy(session, base, package, settings=settings)
+                assert (await _receive_type(ws, "CONFIGURATION_POLICY"))["settings"] == {
+                    "brightness": 30, "lbeMode": True, "lbeMap": reference,
+                    "temporaryPlayBoundary": True,
+                }
+
+            # A legacy unmanaged value survives editing but is never sent to devices.
+            package = await _deploy(session, base, package, settings={
+                "brightness": {"managed": True, "value": 30},
+                "temporaryPlayBoundary": {"managed": False, "value": True},
+            })
+            assert package["settings"]["temporaryPlayBoundary"] == {"managed": False, "value": True}
+            assert configuration_packages.published_settings(package) == {"brightness": 30}
 
     asyncio.run(body())
 

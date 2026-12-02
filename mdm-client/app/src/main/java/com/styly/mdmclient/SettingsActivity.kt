@@ -224,6 +224,7 @@ class SettingsActivity : AppCompatActivity() {
             status == null -> R.string.configuration_unsupported
             status == ConfigurationApplyStatus.APPLYING -> R.string.configuration_applying
             status == ConfigurationApplyStatus.WAITING -> R.string.configuration_waiting
+            status == ConfigurationApplyStatus.WAITING_FOR_RESTART -> R.string.configuration_waiting_for_boundary_restart
             status == ConfigurationApplyStatus.WAITING_FOR_HOME_APP -> null
             status == ConfigurationApplyStatus.APPLIED -> R.string.configuration_applied
             else -> R.string.configuration_incomplete

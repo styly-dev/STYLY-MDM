@@ -49,10 +49,14 @@ internal data class ConfigurationAttempt(
         get() = results.optJSONObject("startupApp")
             ?.takeIf { it.optString("status") == "waiting" }?.opt("value") as? String
 
+    val waitingForBoundaryRestart: Boolean
+        get() = results.optJSONObject("temporaryPlayBoundary")?.optString("status") == "waiting"
+
     val needsRetry: Boolean
         get() = status == "interrupted" || (status == "complete" && results.keys().asSequence().any {
             results.optJSONObject(it)?.optString("status") != "applied" &&
-                !(it == "startupApp" && waitingHomeAppPackage != null)
+                !(it == "startupApp" && waitingHomeAppPackage != null) &&
+                !(it == "temporaryPlayBoundary" && waitingForBoundaryRestart)
         })
 
     fun report(): JSONObject = version.toJson().put("status", status).put("results", results)
@@ -128,10 +132,12 @@ internal data class ConfigurationPackageDependencies(
     val importLbeMap: (String) -> LbeMapImportResult = { LbeMapImportResult.FAILED },
     val activeLbeMap: (String) -> ActiveLbeMap = { ActiveLbeMap.UNKNOWN },
     val cancelLbeMapTransfer: (ConfigurationVersion?) -> Unit = {},
+    val applyTemporaryBoundary: (ConfigurationVersion, Boolean, String, () -> Boolean, () -> Boolean) -> JSONObject =
+        { _, _, _, _, _ -> settingOutcome("unsupported", reason = "UNSUPPORTED") },
 )
 
 internal enum class ConfigurationApplyStatus {
-    WAITING, WAITING_FOR_HOME_APP, APPLYING, APPLIED, INCOMPLETE, RELEASE_UNSAVED,
+    WAITING, WAITING_FOR_HOME_APP, WAITING_FOR_RESTART, APPLYING, APPLIED, INCOMPLETE, RELEASE_UNSAVED,
 }
 
 internal data class ConfigurationScreenState(
@@ -443,6 +449,7 @@ internal class ConfigurationPackageController(
         policy.supportsApply && policy.version != null && assignment?.cached == true &&
             pending == null && activeAttempt == null && boot >= 0 && sdkReady &&
             journal?.find(policy.version)?.status != "applying" &&
+            journal?.find(policy.version)?.waitingForBoundaryRestart != true &&
             (policy.values.optJSONObject("wifi") == null || wifi.canAcceptPolicy())
 
     private fun reloadJournal(): Boolean {
@@ -477,6 +484,7 @@ internal class ConfigurationPackageController(
             attempt?.status == "applying" -> ConfigurationApplyStatus.APPLYING
             pending?.policy === policy && pending?.isCurrent() == true -> ConfigurationApplyStatus.WAITING
             attempt == null -> ConfigurationApplyStatus.WAITING
+            attempt.waitingForBoundaryRestart -> ConfigurationApplyStatus.WAITING_FOR_RESTART
             attempt.needsRetry -> ConfigurationApplyStatus.INCOMPLETE
             waitingHomeAppPackage != null -> ConfigurationApplyStatus.WAITING_FOR_HOME_APP
             else -> ConfigurationApplyStatus.APPLIED
@@ -621,6 +629,7 @@ internal class ConfigurationPackageController(
         val requestedLbeMode = policy.values.opt("lbeMode") == true
         val hasMapDescriptor = policy.values.has("lbeMap") && policy.values.opt("lbeMap") !== JSONObject.NULL
         val mapDescriptor = LbeMapDescriptor.parse(policy.values.opt("lbeMap"))
+        val managesBoundary = policy.values.has("temporaryPlayBoundary")
         val invalidMapPolicy = requestedLbeMode && mapDescriptor == null
         val mapRequested = requestedLbeMode && mapDescriptor != null
         val previousMap = journal?.latest?.takeIf { it.version.packageId == version.packageId }
@@ -633,7 +642,8 @@ internal class ConfigurationPackageController(
         }
         val scalarValues = JSONObject().apply {
             for (key in policy.values.keys()) {
-                if (key == "wifi" || key == "lbeMap" || (key == "lbeMode" && requestedLbeMode)) continue
+                if (key == "wifi" || key == "lbeMap" || key == "temporaryPlayBoundary" ||
+                    (key == "lbeMode" && requestedLbeMode)) continue
                 if (key == "ipd" && retainedIpd != null) continue
                 put(key, policy.values.get(key))
             }
@@ -677,7 +687,7 @@ internal class ConfigurationPackageController(
                 dependencies.lbeMapWorker.execute {
                     var retryMapOnDelivery = false
                     val mapOutcome = try {
-                        applyMap(descriptor, policy.lbeMapTransfer, version, canReuseMap, mapIsCurrent, sdkIsCurrent)
+                        applyMap(descriptor, policy.lbeMapTransfer, version, canReuseMap, managesBoundary, mapIsCurrent, sdkIsCurrent)
                     } catch (_: RetryableMapDownloadException) {
                         retryMapOnDelivery = true
                         LbeOutcome(settingOutcome("failed", reason = "MAP_DOWNLOAD_FAILED"))
@@ -711,7 +721,7 @@ internal class ConfigurationPackageController(
                                 applyScalarsAndWifi(
                                     policy, version, attempt.copy(retryMapOnDelivery = retryMapOnDelivery),
                                     results, scalarValues, currentWriter, overwriteScalars,
-                                    checkExistingWifi, isCurrent,
+                                    checkExistingWifi, isCurrent, verifiedMapPath = mapOutcome.verifiedPath,
                                 )
                             }
                         } catch (failure: Exception) {
@@ -737,13 +747,18 @@ internal class ConfigurationPackageController(
         return true
     }
 
-    private data class LbeOutcome(val map: JSONObject, val mode: JSONObject = settingOutcome("failed", reason = "MAP_REQUIRED"))
+    private data class LbeOutcome(
+        val map: JSONObject,
+        val mode: JSONObject = settingOutcome("failed", reason = "MAP_REQUIRED"),
+        val verifiedPath: String? = null,
+    )
 
     private fun applyMap(
         descriptor: LbeMapDescriptor,
         transfer: LbeMapTransfer?,
         version: ConfigurationVersion,
         canReuse: Boolean,
+        managesBoundary: Boolean,
         isCurrent: () -> Boolean,
         sdkIsCurrent: () -> Boolean,
     ): LbeOutcome {
@@ -756,9 +771,10 @@ internal class ConfigurationPackageController(
             checkCurrent()
             return state
         }
-        fun verified() = LbeOutcome(
+        fun verified(file: File) = LbeOutcome(
             settingOutcome("applied", descriptor.toJson(), "MAP_ACTIVE_VERIFIED"),
             settingOutcome("applied", true),
+            file.absolutePath,
         )
 
         checkCurrent()
@@ -767,7 +783,11 @@ internal class ConfigurationPackageController(
         val acquisition = dependencies.acquireLbeMap(descriptor, transfer, version, isCurrent)
         checkCurrent()
         val file = acquisition.file
-        if (canReuse && acquisition.verifiedCacheHit && activeMap(file) == ActiveLbeMap.MATCH) return verified()
+        // Importing even the active map can reset the temporary boundary on PICO.
+        // Check the verified ZIP on every boundary deployment, including boot and Retry.
+        if ((managesBoundary || (canReuse && acquisition.verifiedCacheHit)) && activeMap(file) == ActiveLbeMap.MATCH) {
+            return verified(file)
+        }
         when (dependencies.importLbeMap(file.absolutePath)) {
             LbeMapImportResult.FAILED -> return LbeOutcome(settingOutcome("failed", reason = "MAP_IMPORT_FAILED"))
             LbeMapImportResult.CALLBACK_TIMEOUT -> return LbeOutcome(settingOutcome("failed", reason = "CALLBACK_TIMEOUT"))
@@ -790,7 +810,7 @@ internal class ConfigurationPackageController(
         }
         val state = activeMap(file)
         val reason = when (state) {
-            ActiveLbeMap.MATCH -> return verified()
+            ActiveLbeMap.MATCH -> return verified(file)
             ActiveLbeMap.DIFFERENT -> "MAP_ACTIVE_MISMATCH"
             ActiveLbeMap.MODE_OFF, ActiveLbeMap.UNKNOWN -> "MAP_VERIFICATION_UNAVAILABLE"
         }
@@ -809,6 +829,7 @@ internal class ConfigurationPackageController(
         overwriteScalars: Boolean,
         checkExistingWifi: Boolean,
         isCurrent: () -> Boolean,
+        verifiedMapPath: String? = null,
     ) {
         val wifiPolicy = policy.values.optJSONObject("wifi")
         if (scalarValues.length() > 0) {
@@ -820,7 +841,7 @@ internal class ConfigurationPackageController(
         }
 
         if (wifiPolicy == null || results.optJSONObject("wifi")?.optString("status") == "applied") {
-            finish(attempt.copy(status = "complete", results = results))
+            finishSettings(policy, attempt.copy(status = "complete", results = results), verifiedMapPath, isCurrent)
             return
         }
 
@@ -837,7 +858,7 @@ internal class ConfigurationPackageController(
                 activeAttempt = null
                 try {
                     if (isCurrent()) {
-                        finishWifi(checkpoint, result)
+                        finishSettings(policy, withWifiResult(checkpoint, result), verifiedMapPath, isCurrent)
                     } else if (journal?.find(version) === checkpoint) {
                         finish(checkpoint.copy(
                             status = "interrupted", resume = ConfigurationResume(overwriteScalars, checkExistingWifi),
@@ -878,20 +899,58 @@ internal class ConfigurationPackageController(
         )
     }
 
-    private fun finishWifi(
+    private fun withWifiResult(
         attempt: ConfigurationAttempt,
         result: WifiManualResult,
-    ) {
+    ): ConfigurationAttempt {
         val status = when {
             result.status == "success" -> "applied"
             result.reason.isUnsupported -> "unsupported"
             else -> "failed"
         }
         val outcome = settingOutcome(status, reason = result.reason.takeUnless { it == WifiReason.NONE }?.wireValue)
-        finish(attempt.copy(
+        return attempt.copy(
             status = if (result.status == "unknown") "interrupted" else "complete",
             results = JSONObject(attempt.results.toString()).put("wifi", outcome),
-        ))
+        )
+    }
+
+    private fun finishSettings(
+        policy: Policy,
+        attempt: ConfigurationAttempt,
+        verifiedMapPath: String?,
+        isCurrent: () -> Boolean,
+    ) {
+        val key = "temporaryPlayBoundary"
+        if (!policy.values.has(key) || attempt.status != "complete") {
+            finish(attempt)
+            return
+        }
+        val policyCurrent = { isCurrent() && latestReceivedVersion == attempt.version }
+        val current = { policyCurrent() && sdkReady }
+        if (!policyCurrent()) {
+            finish(attempt.copy(status = "interrupted"), publishResult = false)
+            return
+        }
+        val target = policy.values.opt(key)
+        val result = when {
+            target !is Boolean -> settingOutcome("failed", reason = "INVALID_VALUE")
+            verifiedMapPath == null -> settingOutcome("failed", reason = "BOUNDARY_MAP_REQUIRED")
+            else -> try {
+                dependencies.applyTemporaryBoundary(attempt.version, target, verifiedMapPath, current) {
+                    // The firmware can reboot inside the SDK call. Publish the other
+                    // completed settings and the pending restart before giving it control.
+                    val waiting = JSONObject(attempt.results.toString())
+                        .put(key, settingOutcome("waiting", target, "BOUNDARY_RESTART_PENDING"))
+                    current() && persist(attempt.copy(results = waiting))
+                }
+            } catch (failure: Exception) {
+                settingsFailureOutcome(failure, "WRITE_FAILED")
+            } catch (failure: LinkageError) {
+                settingsFailureOutcome(failure, "WRITE_FAILED")
+            }
+        }
+        finish(attempt.copy(results = JSONObject(attempt.results.toString()).put(key, result)), publishResult = policyCurrent())
     }
 
     private fun saveJournal(updated: ConfigurationJournal): Boolean {
@@ -912,7 +971,8 @@ internal class ConfigurationPackageController(
         if (!saveJournal(checkNotNull(journal).withAttempt(next))) return false
         if (publishResult) publish(next)
         val token = assignment?.token
-        if (publishResult && token != null && next.status == "complete" && !next.needsRetry && next.waitingHomeAppPackage == null) {
+        if (publishResult && token != null && next.status == "complete" && !next.needsRetry &&
+            next.waitingHomeAppPackage == null && !next.waitingForBoundaryRestart) {
             try {
                 dependencies.onApplied(next.bootReapply) { assignment?.token === token && reported === next }
             } catch (_: Exception) {
@@ -957,10 +1017,12 @@ private fun productionDependencies(context: Context): ConfigurationPackageDepend
         syncDirectory = ::syncDirectory,
     )
     val lbeMapStore = LbeMapArtifactStore()
+    val boundary = TemporaryPlayBoundary(context)
+    val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
     val appliedNotice = PicoPackageAppliedNotice(context.applicationContext)
     return ConfigurationPackageDependencies(
         worker = Executors.newSingleThreadExecutor(),
-        bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1),
+        bootCount = boot,
         readJournal = { store.read().journal },
         writeJournal = {
             store.save(store.read().copy(journal = it))
@@ -993,5 +1055,8 @@ private fun productionDependencies(context: Context): ConfigurationPackageDepend
                 ?.let { PicoDeviceSettings(context, it).activeLbeMap(path) } ?: ActiveLbeMap.UNKNOWN
         },
         cancelLbeMapTransfer = lbeMapStore::cancelLbeMapTransfer,
+        applyTemporaryBoundary = { version, target, mapPath, isCurrent, onRestartPending ->
+            boundary.apply(version, boot, target, mapPath, isCurrent, onRestartPending)
+        },
     )
 }

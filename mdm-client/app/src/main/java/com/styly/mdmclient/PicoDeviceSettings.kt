@@ -442,6 +442,18 @@ internal class PicoDeviceSettings(
         awaitCallback { service.isMapInEffect(path, it, 0) }
     }
 
+    fun readTemporaryPlayBoundary(): Boolean = when (
+        awaitCallback { service.pbsGetSwitchSystemFunctionStatus(SFS_ALLOW_RESET_BOUNDARY, it, 0) }
+    ) {
+        0 -> false
+        1 -> true
+        else -> throw SettingFailure("READ_FAILED")
+    }
+
+    fun writeTemporaryPlayBoundary(target: Boolean) {
+        service.pbsSwitchSystemFunction(SFS_ALLOW_RESET_BOUNDARY, if (target) S_ON else S_OFF, 0)
+    }
+
     private fun awaitIpdCallback(register: (Consumer<Int>) -> Unit): Int {
         val result = CompletableFuture<Int>()
         register(Consumer { value -> result.complete(value) })

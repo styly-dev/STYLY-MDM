@@ -109,6 +109,11 @@
       const id = deployments[edit.name].package_id;
       const pkg = snapshot.packages?.find(item => item.package_id === id);
       details.push('Apply "' + (pkg?.name || id) + '" (' + id + ') to ' + changed + ' device(s).');
+      if (deployments[edit.name].keys?.includes('temporaryPlayBoundary')) {
+        details.push('Temporary play boundary requires LBE mode On and a managed, uploaded map ZIP. ' +
+          'Added headsets restart once only if their value changes; matching values do not restart. ' +
+          'PICO verifies the value afterward.');
+      }
     }
     const released = (target ? edit.remove.length : changed);
     if (released) details.push('Release managed settings on ' + released + ' device(s).');

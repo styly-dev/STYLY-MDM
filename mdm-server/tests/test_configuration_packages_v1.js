@@ -6,6 +6,7 @@ const {
 } = require('../styly_mdm/static/configuration-packages-v1.js');
 const {
   membershipGroups, selectedMembers, toggleMember, reconcileMembers, buildMembershipEdit,
+  reviewMembershipDeployment,
 } = require('../styly_mdm/static/group-membership.js');
 
 const sections = [
@@ -35,6 +36,13 @@ const lbeSections = [
   { id: 'lbe', title: 'LBE', description: 'Location-based experience', items: [
     { id: 'lbeMode', label: 'LBE mode', kind: 'bool', default: false },
     { id: 'lbeMap', label: 'LBE map', kind: 'lbe-map', default: null },
+  ] },
+];
+const boundarySections = [
+  ...lbeSections,
+  { id: 'safety', title: 'Safety & sensors', description: 'Safety boundaries', items: [
+    { id: 'temporaryPlayBoundary', label: 'Temporary play boundary', kind: 'bool', default: false,
+      description: 'Requires LBE mode On and a managed, uploaded map ZIP.' },
   ] },
 ];
 const mapReference = { sha256: 'a'.repeat(64), name: 'Venue.zip', size: 1024 };
@@ -182,6 +190,108 @@ test('LBE mode alone manages its map and retains the selected ZIP while Off or u
     draft.lbeMap = { managed: true, value: invalid };
     assert.throws(() => buildPayload(lbeSections, draft, saved), /Select a map ZIP/);
   }
+});
+
+test('managed temporary play boundary requires LBE On and its managed uploaded map', () => {
+  const saved = loadDraft(boundarySections, {
+    lbeMode: { managed: true, value: true },
+    lbeMap: { managed: true, value: mapReference },
+    temporaryPlayBoundary: { managed: true, value: false },
+  });
+  const draft = structuredClone(saved);
+  const payload = buildPayload(boundarySections, draft, saved);
+  assert.deepEqual(payload.temporaryPlayBoundary, { managed: true, value: false });
+  assert.deepEqual(payload.lbeMap, { managed: true, value: mapReference });
+  assert.equal(Object.hasOwn(payload, 'allowResetBoundary'), false);
+
+  draft.lbeMode.value = false;
+  assert.throws(() => buildPayload(boundarySections, draft, saved), /Temporary play boundary requires managed LBE mode On/);
+  draft.lbeMode.value = true;
+  draft.lbeMap.value = null;
+  assert.throws(() => buildPayload(boundarySections, draft, saved), /Select a map ZIP/);
+
+  const unmanaged = loadDraft(boundarySections, {
+    lbeMode: { managed: false, value: false },
+    lbeMap: { managed: false, value: mapReference },
+    temporaryPlayBoundary: { managed: false, value: true },
+  });
+  assert.deepEqual(buildPayload(boundarySections, unmanaged, unmanaged).temporaryPlayBoundary,
+    { managed: false, value: true }, 'unmanaged legacy values are retained without being sent');
+});
+
+test('package editor explains boundary prerequisites and restart behavior for managed Off', async () => {
+  let latest = profile({ itemSections: boundarySections, settings: {
+    lbeMode: { managed: true, value: true },
+    lbeMap: { managed: true, value: mapReference },
+    temporaryPlayBoundary: { managed: true, value: false },
+  } });
+  const fixture = createHarness(({ method, url, body }) => {
+    if (url === '/api/packages' && method === 'GET') return response({ packages: [pkg], sections: boundarySections });
+    if (url === '/api/packages/pkg' && method === 'GET') return response(latest);
+    if (url === '/api/packages/pkg/save-and-deploy') {
+      assert.deepEqual(body.settings.temporaryPlayBoundary, { managed: true, value: false });
+      latest = { ...latest, settings: body.settings, edit_revision: 'edit2', published_revision: 'r1' };
+      return response(latest);
+    }
+    assert.fail(`Unexpected request: ${method} ${url}`);
+  });
+  fixture.broadcast({ packages: [pkg] });
+  await fixture.controller.showPackages('pkg');
+  assert.match(fixture.packagePanel.innerHTML,
+    /Temporary play boundary[\s\S]*Requires LBE mode On and a managed, uploaded map ZIP/);
+  assert.match(fixture.packagePanel.innerHTML,
+    /headset restarts once only if this value changes[\s\S]*PICO verifies the value afterward/);
+
+  await fixture.editClick('deploy');
+  assert.match(fixture.confirmations[0], /Temporary play boundary requires LBE mode On and a managed, uploaded map ZIP/);
+  assert.match(fixture.confirmations[0], /restarts once only if the value changes; if it already matches, no restart is needed/);
+  assert.match(fixture.confirmations[0], /verifies the value after restart/);
+  assert.equal(fixture.confirmations.length, 1, 'the existing Save & deploy confirmation carries the warning');
+});
+
+test('temporary boundary controls unlock with prerequisites and can still be released if they become invalid', async () => {
+  const latest = profile({ itemSections: boundarySections, settings: {
+    lbeMode: { managed: true, value: true },
+    lbeMap: { managed: true, value: null },
+    temporaryPlayBoundary: { managed: false, value: false },
+  } });
+  const fixture = createHarness(({ method, url }) => {
+    if (url === '/api/packages' && method === 'GET') return response({ packages: [pkg], sections: boundarySections });
+    if (url === '/api/packages/pkg' && method === 'GET') return response(latest);
+    if (url === '/api/lbe-maps' && method === 'GET') return response({ maps: [mapReference] });
+    assert.fail(`Unexpected request: ${method} ${url}`);
+  });
+  fixture.broadcast({ packages: [pkg] });
+  await fixture.controller.showPackages('pkg');
+  assert.equal(fixture.boundaryManageControl.disabled, true,
+    'Manage stays disabled until managed LBE On has a selected map');
+  assert.equal(fixture.boundaryFieldset.disabled, true);
+  assert.ok(fixture.boundaryRadios.every(radio => radio.disabled), 'value radios start disabled');
+  assert.match(fixture.packagePanel.innerHTML,
+    /<fieldset class="settings-value" aria-label="Temporary play boundary"[^>]*disabled>/);
+
+  fixture.openLbe();
+  await new Promise(resolve => setImmediate(resolve));
+  fixture.changeMap(mapReference.sha256);
+  assert.equal(fixture.boundaryManageControl.disabled, false,
+    'selecting an uploaded map immediately enables the new Manage checkbox');
+  assert.equal(fixture.boundaryFieldset.disabled, true, 'unmanaged values remain disabled');
+  assert.ok(fixture.boundaryRadios.every(radio => radio.disabled));
+
+  fixture.edit({ dataset: { manage: 'temporaryPlayBoundary' }, checked: true, type: 'checkbox' });
+  assert.equal(fixture.boundaryFieldset.disabled, false);
+  assert.ok(fixture.boundaryRadios.every(radio => !radio.disabled), 'values enable after Manage is checked');
+
+  fixture.edit({ dataset: { setting: 'lbeMode' }, value: 'false', type: 'radio' });
+  assert.equal(fixture.boundaryManageControl.disabled, false,
+    'an existing managed setting can still be unchecked after its prerequisites are lost');
+  assert.equal(fixture.boundaryFieldset.disabled, true);
+  assert.ok(fixture.boundaryRadios.every(radio => radio.disabled));
+  assert.equal(fixture.editorButtons.deploy.disabled, true, 'invalid managed settings remain undeployable');
+
+  fixture.edit({ dataset: { manage: 'temporaryPlayBoundary' }, checked: false, type: 'checkbox' });
+  assert.equal(fixture.boundaryManageControl.disabled, true,
+    'after release, new management stays disabled until the prerequisites are restored');
 });
 
 test('device result explains that IPD and active map cannot be read back', () => {
@@ -718,6 +828,70 @@ test('device status uses deployment keys and requires both IDs for current resul
   assert.equal(retryEligible(device({ ...failed, status: 'applying' }), d1), false);
 });
 
+test('temporary boundary restart wait survives offline status and failures can be retried', async () => {
+  const deployment = { ...d1, keys: ['temporaryPlayBoundary'] };
+  const waiting = { ...deployment, status: 'applying', results: {
+    temporaryPlayBoundary: { status: 'waiting', value: true, reason: 'BOUNDARY_RESTART_PENDING' },
+  } };
+  const offline = { ...online, status: 'offline', configuration_state: waiting };
+  const waitOutcome = deviceOutcome(offline, 'pkg', deployment);
+  assert.equal(waitOutcome[0], 'pending');
+  assert.equal(waitOutcome[1], 'Waiting for headset restart · Offline');
+  assert.match(waitOutcome[2], /restarting to apply.*then will verify the setting/);
+  assert.equal(retryEligible(offline, deployment), false);
+
+  const failedReport = { ...deployment, status: 'complete', results: {
+    temporaryPlayBoundary: { status: 'failed', value: true, reason: 'BOUNDARY_READBACK_MISMATCH' },
+  } };
+  const failedDevice = { ...online, configuration_state: failedReport };
+  const failedOutcome = deviceOutcome(failedDevice, 'pkg', deployment);
+  assert.equal(failedOutcome[0], 'failed');
+  assert.match(failedOutcome[2], /did not match after restart/);
+  assert.equal(retryEligible(failedDevice, deployment), true);
+
+  const unsupported = { ...deployment, status: 'complete', results: {
+    temporaryPlayBoundary: { status: 'unsupported' },
+  } };
+  const unsupportedOutcome = deviceOutcome({ ...online, configuration_state: unsupported }, 'pkg', deployment);
+  assert.equal(unsupportedOutcome[0], 'unavailable');
+  assert.equal(unsupportedOutcome[1], 'Unsupported');
+  assert.match(unsupportedOutcome[2], /does not support temporary play boundary/);
+
+  const missing = { ...deployment, status: 'complete', results: {} };
+  const missingOutcome = deviceOutcome({ ...online, configuration_state: missing }, 'pkg', deployment);
+  assert.equal(missingOutcome[0], 'failed');
+  assert.match(missingOutcome[2], /did not report this setting; it is not treated as applied/);
+
+  const boundaryDevice = { ...online, configuration_state: failedReport };
+  const fixture = createHarness(({ url }) => url === '/api/packages'
+    ? response({ packages: [pkg], sections: boundarySections }) : response({}), {
+    devices: [boundaryDevice],
+  });
+  fixture.broadcast({ assignments: { 'The Lab': 'pkg' }, deployments: { 'The Lab': deployment } });
+  fixture.controller.renderGroup('The Lab');
+  await new Promise(resolve => setImmediate(resolve));
+  const results = fixture.groupControls['[data-settings-results]'].innerHTML;
+  assert.match(results, /Temporary play boundary/);
+  assert.match(results, /did not match after restart/);
+  assert.match(results, /data-group-action="retry"/);
+
+  boundaryDevice.status = 'offline';
+  boundaryDevice.configuration_state = waiting;
+  fixture.controller.renderGroup('The Lab');
+  assert.match(fixture.groupControls['[data-settings-results]'].innerHTML,
+    /Waiting for headset restart · Offline/);
+  assert.match(fixture.groupControls['[data-settings-results]'].innerHTML,
+    /class="waiting"[\s\S]*restarting to apply the temporary play boundary/);
+  assert.doesNotMatch(fixture.groupControls['[data-settings-results]'].innerHTML, /data-group-action="retry"/);
+
+  boundaryDevice.status = 'online';
+  boundaryDevice.configuration_state = unsupported;
+  fixture.controller.renderGroup('The Lab');
+  assert.match(fixture.groupControls['[data-settings-results]'].innerHTML,
+    /Unsupported[\s\S]*does not support temporary play boundary/);
+  assert.match(fixture.groupControls['[data-settings-results]'].innerHTML, /data-group-action="retry"/);
+});
+
 test('a missing PICO home app shows Waiting without Retry and later shows Accepted', async () => {
   const deployment = { ...d1, keys: ['startupApp'] };
   const app = 'com.example.viewer';
@@ -1077,6 +1251,39 @@ test('membership payload rejects duplicate IDs and stale removals', () => {
   }, new Map([['headset', { kind: 'remove' }]])), /membership changed/);
 });
 
+test('membership review warns only when added members receive a temporary boundary deployment', () => {
+  const snapshot = {
+    deployments: {
+      Studio: { package_id: 'pkg', revision: 'studio-r2', keys: ['brightness', 'temporaryPlayBoundary'] },
+      Gallery: { package_id: 'pkg2', revision: 'gallery-r2', keys: ['temporaryPlayBoundary'] },
+    },
+    packages: [{ package_id: 'pkg', name: 'Studio policy' }, { package_id: 'pkg2', name: 'Gallery policy' }],
+  };
+
+  const added = reviewMembershipDeployment({ name: 'Studio', add: { fresh: null }, remove: [] }, snapshot);
+  assert.match(added.message, /Apply "Studio policy".*to 1 device/);
+  assert.match(added.message, /Temporary play boundary requires LBE mode On and a managed, uploaded map ZIP/);
+  assert.match(added.message, /headsets restart once only if their value changes/);
+
+  const moveToNewRevision = reviewMembershipDeployment({
+    name: 'Studio', add: { moved: 'Gallery' }, remove: [],
+  }, snapshot);
+  assert.match(moveToNewRevision.message, /Temporary play boundary requires LBE mode On/,
+    'a move applies a new target revision and carries its warning');
+
+  const removed = reviewMembershipDeployment({ name: 'Studio', add: {}, remove: ['leaving'] }, snapshot);
+  assert.match(removed.message, /Release managed settings on 1 device/);
+  assert.doesNotMatch(removed.message, /Temporary play boundary|restart/);
+
+  const sameRevisionMove = reviewMembershipDeployment({
+    name: 'Studio', add: { moved: 'Gallery' }, remove: [],
+  }, { ...snapshot, deployments: {
+    ...snapshot.deployments,
+    Gallery: { ...snapshot.deployments.Gallery, revision: 'studio-r2' },
+  } });
+  assert.equal(sameRevisionMove.message, '', 'moving between groups on the same revision does not newly deploy the policy');
+});
+
 function response(data, status = 200) {
   return { status, ok: status < 400, json: async () => data };
 }
@@ -1127,6 +1334,13 @@ function createHarness(respond, { devices = [], groups = { 'The Lab': ['headset'
     focus() { this.focused = true; } });
   const mapFieldset = createElement({ contains: element => element === mapSelect,
     querySelector: selector => selector === '[data-setting="lbeMap"]' ? mapSelect : null });
+  const boundaryManageControl = createElement();
+  const boundaryRadios = [];
+  const boundaryFieldset = createElement({
+    querySelectorAll: selector => selector === '[data-setting="temporaryPlayBoundary"]' ? boundaryRadios : [],
+  });
+  const boundaryRow = { querySelector: selector => selector === '.settings-value' ? boundaryFieldset : null };
+  boundaryManageControl.closest = selector => selector === '.settings-row' ? boundaryRow : null;
   const groupControls = {
     '[data-group-package]': createElement({ matches: () => true }),
     '[data-assignment-feedback]': createElement(),
@@ -1146,6 +1360,7 @@ function createHarness(respond, { devices = [], groups = { 'The Lab': ['headset'
   const packagePanel = createElement({
     querySelector: selector => selector === '[data-map-upload]' ? mapFileInput :
       selector === '[data-manage="lbeMode"]' ? lbeManageControl :
+        selector === '[data-manage="temporaryPlayBoundary"]' ? boundaryManageControl :
         selector === '[data-setting="lbeMap"]' && hasMapFieldset ? mapSelect :
           packagePanel.innerHTML.includes('settings-editor') ? editorControls[selector] : null,
     querySelectorAll: selector => selector === '[data-field="password"]' ? passwordInputs : [],
@@ -1162,6 +1377,13 @@ function createHarness(respond, { devices = [], groups = { 'The Lab': ['headset'
       const mapMarkup = html.match(/<fieldset class="settings-value" aria-label="LBE map"[^>]*>([\s\S]*?)<\/fieldset>/);
       hasMapFieldset = Boolean(mapMarkup);
       if (mapMarkup) mapFieldset.innerHTML = mapMarkup[1];
+      const boundaryManageMarkup = html.match(/<input type="checkbox" data-manage="temporaryPlayBoundary"[^>]*>/)?.[0] || '';
+      boundaryManageControl.disabled = /\sdisabled(?:\s|>)/.test(boundaryManageMarkup);
+      const boundaryFieldsetMarkup = html.match(/<fieldset class="settings-value" aria-label="Temporary play boundary"([^>]*)>/)?.[0] || '';
+      boundaryFieldset.disabled = /\sdisabled(?:\s|>)/.test(boundaryFieldsetMarkup);
+      boundaryRadios.splice(0, boundaryRadios.length,
+        ...[...html.matchAll(/<input type="radio"[^>]*data-setting="temporaryPlayBoundary"[^>]*>/g)]
+          .map(([markup]) => ({ disabled: /\sdisabled(?:\s|>)/.test(markup) })));
       passwordInputs = [...html.matchAll(/<input[^>]*data-field="password"[^>]*>/g)].map(([tag]) => ({
         dataset: { setting: tag.match(/data-setting="([^"]*)"/)[1], network: tag.match(/data-network="([^"]*)"/)[1] },
         value: '',
@@ -1269,6 +1491,7 @@ function createHarness(respond, { devices = [], groups = { 'The Lab': ['headset'
     groupClick, groupButtons, select, broadcast, create, createControls, requests, confirmations,
     passwordInputs: () => passwordInputs,
     mapFileInput, lbeManageControl, openLbe, changeMap, uploadMap, mapSelect,
+    boundaryManageControl, boundaryFieldset, boundaryRadios,
     packageRenderCount: () => packageRenderCount,
     valueField, moveButtons, wifiLimitWarning, wifiHiddenWarning, addNetworkButton, footerStatus,
     opened: () => opened,
@@ -1667,6 +1890,38 @@ test('group redeploy confirmation explains LBE mode and map behavior', async () 
   offFixture.controller.renderGroup('The Lab');
   await offFixture.groupClick('deploy');
   assert.match(offFixture.confirmations[0], /LBE mode will turn off[\s\S]*selected ZIP stays in this package/);
+});
+
+test('new group assignment confirmation explains temporary boundary restart behavior', async () => {
+  const nextPackage = { ...pkg2, published_revision: 'r2' };
+  const path = '/api/group-package/deploy?' +
+    new URLSearchParams({ name: 'The Lab', package_id: nextPackage.package_id });
+  const fixture = createHarness(({ method, url }) => {
+    if (url === '/api/packages' && method === 'GET') {
+      return response({ packages: [pkg, nextPackage], sections: boundarySections });
+    }
+    if (url === path && method === 'GET') {
+      return response({ name: nextPackage.name, use_current: false, lbe_mode: true,
+        lbe_map_name: 'Venue.zip', temporary_play_boundary: true,
+        impact: { groups: 1, devices: 1, token: 'impact1' } });
+    }
+    if (url === path && method === 'POST') {
+      return response(groupSnapshot(2, { packages: [pkg, nextPackage],
+        assignments: { 'The Lab': nextPackage.package_id },
+        deployments: { 'The Lab': { package_id: nextPackage.package_id, revision: 'r2',
+          keys: ['lbeMode', 'lbeMap', 'temporaryPlayBoundary'] } } }));
+    }
+    assert.fail(`Unexpected request: ${method} ${url}`);
+  });
+  fixture.broadcast({ packages: [pkg, nextPackage] });
+  fixture.controller.renderGroup('The Lab');
+  fixture.select(nextPackage.package_id);
+  await fixture.groupClick('deploy');
+  assert.match(fixture.confirmations[0], /Temporary play boundary requires LBE mode On and a managed, uploaded map ZIP/);
+  assert.match(fixture.confirmations[0], /restarts once only if the value changes; if it already matches, no restart is needed/);
+  assert.match(fixture.confirmations[0], /verifies the value after restart/);
+  assert.equal(fixture.requests.find(request => request.url === path && request.method === 'POST').body.expected_impact,
+    'impact1');
 });
 
 test('a group redeploy map conflict refreshes the open package map library', async () => {

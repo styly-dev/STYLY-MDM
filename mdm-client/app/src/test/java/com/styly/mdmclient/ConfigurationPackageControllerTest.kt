@@ -193,6 +193,69 @@ class ConfigurationPackageControllerTest {
     }
 
     @Test
+    fun `temporary boundary needs the verified package map and never uses the scalar writer`() {
+        val missingMap = scalarPackagePayload()
+        val lbeOff = mapPackagePayload().apply { getJSONObject("settings").put("lbeMode", false) }
+        val unverified = mapPackagePayload()
+        for (policy in listOf(missingMap, lbeOff, unverified)) {
+            val packages = PackageHarness()
+            packages.importChangesActiveMap = false
+            policy.getJSONObject("settings").put("temporaryPlayBoundary", false)
+            packages.receiveAndRunWorkers(policy)
+
+            val results = checkNotNull(packages.attempt()).results
+            assertEquals("BOUNDARY_MAP_REQUIRED", results.getJSONObject("temporaryPlayBoundary").getString("reason"))
+            assertEquals("applied", results.getJSONObject("brightness").getString("status"))
+            assertFalse("temporaryPlayBoundary" in packages.scalarWrites.currentValues)
+        }
+    }
+
+    @Test
+    fun `boundary restart checkpoint includes Wi-Fi and the new boot checks the same map without importing again`() {
+        val packages = PackageHarness()
+        val key = "temporaryPlayBoundary"
+        val policy = mapPackagePayload()
+        policy.getJSONObject("settings").put(key, true)
+            .put("wifi", settings(listOf(network("office")), prioritizeNetworks = false))
+        val path = File("/tmp/${mapDescriptor().getString("sha256")}.zip").absolutePath
+        packages.activeMapPath = path
+        packages.scalarWrites.currentValues["lbeMode"] = true
+        var calls = 0
+        packages.onBoundary = { target, verifiedPath, pending ->
+            assertEquals(path, verifiedPath)
+            assertTrue(target)
+            assertTrue(pending())
+            val checkpoint = checkNotNull(packages.attempt()).results
+            assertEquals("MAP_ACTIVE_VERIFIED", checkpoint.getJSONObject("lbeMap").getString("reason"))
+            assertEquals("applied", checkpoint.getJSONObject("wifi").getString("status"))
+            assertEquals("BOUNDARY_RESTART_PENDING", checkpoint.getJSONObject(key).getString("reason"))
+            calls++
+            settingOutcome("waiting", target, "BOUNDARY_RESTART_PENDING")
+        }
+        packages.receive(policy)
+        assertEquals(0, calls)
+        repeat(2) { packages.wifi.worker.runAll(); packages.worker.runAll() }
+        assertEquals(1, calls)
+        assertEquals(0, packages.mapImportCount)
+        assertEquals(ConfigurationApplyStatus.WAITING_FOR_RESTART, packages.controller.screenSnapshot()?.applyStatus)
+        assertFalse(checkNotNull(packages.controller.screenSnapshot()).canReapply)
+        assertTrue(packages.appliedNotices.isEmpty())
+
+        val restarted = packages.restart(deferSdk = true)
+        restarted.onBoundary = { target, verifiedPath, _ ->
+            assertEquals(path, verifiedPath)
+            settingOutcome("applied", target)
+        }
+        restarted.enableSdk()
+        restarted.receiveAndRunWorkers(policy)
+        repeat(2) { restarted.wifi.worker.runAll(); restarted.worker.runAll() }
+        assertEquals(0, restarted.mapImportCount)
+        assertEquals("applied", checkNotNull(restarted.attempt()).results.getJSONObject(key).getString("status"))
+        assertEquals(ConfigurationApplyStatus.APPLIED, restarted.controller.screenSnapshot()?.applyStatus)
+        assertFalse(key in restarted.scalarWrites.currentValues)
+    }
+
+    @Test
     fun `a requested map imports before LBE mode and blocks a new enable on download failure`() {
         val packages = PackageHarness()
         packages.mapDownloadFailure = java.io.IOException("invalid digest")
@@ -2228,6 +2291,7 @@ class ConfigurationPackageControllerTest {
         val mapQueries = mutableListOf<String>()
         var onMapQuery: (() -> Unit)? = null
         var onMapDownload: ((LbeMapTransfer?) -> Unit)? = null
+        var onBoundary: ((Boolean, String, () -> Boolean) -> JSONObject)? = null
         var persistedPolicy: String? = initialPolicy
             private set
         var policyWritesToFail = 0
@@ -2324,6 +2388,10 @@ class ConfigurationPackageControllerTest {
                     }
                 },
                 cancelLbeMapTransfer = { keepVersion -> cancelledLbeMapVersions += keepVersion },
+                applyTemporaryBoundary = { _, target, path, current, pending ->
+                    check(current())
+                    checkNotNull(onBoundary)(target, path, pending)
+                },
             ),
             wifi.controller,
         )
