@@ -1,6 +1,7 @@
 package com.styly.mdmclient
 
 import android.content.ContextWrapper
+import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_NAVGATION_SWITCH
 import com.pvr.tobservice.interfaces.IToBServiceProxy
 import org.json.JSONObject
 import java.lang.reflect.Proxy
@@ -12,6 +13,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PicoDeviceSettingsTest {
+    @Test
+    fun `dock visibility maps to the PICO navigation bar switch`() {
+        assertEquals(SFS_NAVGATION_SWITCH, PicoDeviceSettings.switches["showDock"])
+    }
+
     @Test
     fun `apply owns the LBE switch and reports the IPD callback without reading a lens position`() {
         var ipdCode = 0
