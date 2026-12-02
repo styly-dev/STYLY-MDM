@@ -267,6 +267,11 @@ headset restart. The client reports **Applied** when TobService reads back the
 requested `SFS_NAVGATION_SWITCH` value. Older package-capable clients report
 **Unsupported** for this setting. Clearing **Manage** preserves the current value.
 
+**App updates** under **USB & advanced** controls PICO app updates through
+`SFS_SYSTEM_UPDATE_APP`. **System OTA updates** controls PICO firmware
+over-the-air upgrades through `SFS_SYSTEM_UPDATE_OTA`. Each setting is optional
+and reports the value read back from TobService.
+
 **IPD** under **Basic settings** has a slider from 62 to 72 mm in 0.5 mm
 increments on PICO 4 Ultra Enterprise. The server and client enforce these
 limits. Managing IPD can move the headset's lenses. A successful `pbsSetIPD`
@@ -348,6 +353,15 @@ visibility flag (0 or 1), which PUI reads when its Settings screen opens. It
 needs `WRITE_SECURE_SETTINGS`, granted over ADB with
 `pm grant --user 0 com.styly.mdmclient android.permission.WRITE_SECURE_SETTINGS`.
 Without it the item reports `PERMISSION_DENIED`.
+
+**Map retrieval confirmation** under **Safety & sensors** controls the PUI popup
+shown after an LBE map is retrieved (`SFS_BOUNDARY_CONFIRMATION_SCREEN`).
+The setting can be preset while LBE mode is off on PUI 5.15.7.
+
+Configuration packages exclude the separate **Allow temporary play boundary**
+switch (`SFS_ALLOW_RESET_BOUNDARY`). On PICO 4 Ultra Enterprise with PUI 5.15.7
+and LBE active, writing this switch can reboot the headset even when the value
+already matches. Reapplying it at boot can cause a reboot loop.
 
 Unenroll headsets from PICO Business Device Manager before managing them with
 MDM. In testing, BDM reapplied its sleep policy after Wi-Fi connected.

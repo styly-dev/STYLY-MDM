@@ -92,8 +92,10 @@ SECTIONS = [
         _item("gestureReset", "Reset gesture", "Enable the reset gesture.", "bool", False),
         _item("volumeUI", "Volume adjustment prompt", "Show the volume adjustment prompt.", "bool", False),
     ]},
-    {"id": "safety", "title": "Safety & sensors", "description": "Safety zone and device sensors", "items": [
+    {"id": "safety", "title": "Safety & sensors", "description": "Safety boundaries and device sensors", "items": [
         _item("securityZone", "Safety zone", "Enable the permanent safety zone.", "bool", False),
+        _item("boundaryConfirmation", "Map retrieval confirmation",
+              "Show a confirmation popup after PICO retrieves an LBE map.", "bool", True),
         _item("proximity", "Proximity sensor", "Enable the proximity sensor.", "bool", False),
         _item("seeThrough", "Quick see-through mode", "Enable quick see-through mode.", "bool", False),
     ]},
@@ -101,9 +103,11 @@ SECTIONS = [
         _item("lbeMode", "LBE mode", "Turning on may bring the PICO LBE app to the foreground.", "bool", False),
         _item("lbeMap", "LBE map", "Choose a venue ZIP to import when deploying LBE mode on.", "lbe-map", None),
     ]},
-    {"id": "advanced", "title": "USB & advanced", "description": "USB, file copying and developer options", "items": [
+    {"id": "advanced", "title": "USB & advanced", "description": "USB, system updates and developer options", "items": [
         _item("usbBoot", "Power on when USB is connected",
               "Automatically start a powered-off headset when USB power is connected.", "bool", False),
+        _item("appUpdateAllowed", "App updates", "Allow PICO app updates.", "bool", True),
+        _item("systemUpdateAllowed", "System OTA updates", "Allow PICO over-the-air system updates.", "bool", True),
         _item("usb", "USB debugging", "Enable USB debugging.", "bool", False),
         _item("usbCopy", "Auto-copy from USB", "Automatically import files from a connected USB device.",
               "bool", False),
