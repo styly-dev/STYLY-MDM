@@ -12,6 +12,7 @@ import com.pvr.tobservice.enums.PBS_ScreenOffDelayTimeEnum
 import com.pvr.tobservice.enums.PBS_SleepDelayTimeEnum
 import com.pvr.tobservice.enums.PBS_SwitchEnum.S_OFF
 import com.pvr.tobservice.enums.PBS_SwitchEnum.S_ON
+import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.*
 import com.pvr.tobservice.interfaces.IBoolCallback
 import com.pvr.tobservice.interfaces.IIntCallback
@@ -227,8 +228,9 @@ internal class PicoDeviceSettings(
     private val nowElapsed: () -> Long = SystemClock::elapsedRealtime,
 ) {
     companion object {
-        private val switches = linkedMapOf(
+        internal val switches: Map<String, PBS_SystemFunctionSwitchEnum> = mapOf(
             "autoSleep" to SFS_AUTOSLEEP,
+            "showDock" to SFS_NAVGATION_SWITCH,
             "bluetooth" to SFS_BLUE_TOOTH,
             "wifiPower" to SFS_POWER_CTRL_WIFI_ENABLE,
             "controllerUI" to SFS_CONTROLLER_UI,

@@ -77,6 +77,7 @@ SECTIONS = [
         _item("startupApp", "PICO home app",
               "Open this app at startup and when you press Home. An empty package name restores the PICO default.",
               "package", ""),
+        _item("showDock", "Show PICO dock", "Turn off to hide the PICO navigation bar.", "bool", True),
     ]},
     {"id": "network", "title": "Network & connectivity", "description": "Wi-Fi and Bluetooth", "items": [
         _item("wifi", "Wi-Fi networks", "Manage saved Wi-Fi and how the headset connects.",

@@ -260,6 +260,13 @@ three seconds after the MDM service starts. Clear that per-device setting if the
 PICO home app should stay in the foreground after boot. The Home button still
 opens the configured PICO home app.
 
+**Show PICO dock** under **Basic settings** controls PICO's navigation bar.
+Select **Manage** and deploy **Off** to hide it or **On** to show it.
+On PICO 4 Ultra Enterprise running PUI 5.15.7, the dock updates without a
+headset restart. The client reports **Applied** when TobService reads back the
+requested `SFS_NAVGATION_SWITCH` value. Older package-capable clients report
+**Unsupported** for this setting. Clearing **Manage** preserves the current value.
+
 **IPD** under **Basic settings** has a slider from 62 to 72 mm in 0.5 mm
 increments on PICO 4 Ultra Enterprise. The server and client enforce these
 limits. Managing IPD can move the headset's lenses. A successful `pbsSetIPD`
