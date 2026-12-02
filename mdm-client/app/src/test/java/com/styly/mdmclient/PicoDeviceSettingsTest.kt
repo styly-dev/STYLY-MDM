@@ -1,7 +1,11 @@
 package com.styly.mdmclient
 
 import android.content.ContextWrapper
+import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_ALLOW_RESET_BOUNDARY
+import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_BOUNDARY_CONFIRMATION_SCREEN
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_NAVGATION_SWITCH
+import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_SYSTEM_UPDATE_APP
+import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_SYSTEM_UPDATE_OTA
 import com.pvr.tobservice.interfaces.IToBServiceProxy
 import org.json.JSONObject
 import java.lang.reflect.Proxy
@@ -16,6 +20,18 @@ class PicoDeviceSettingsTest {
     @Test
     fun `dock visibility maps to the PICO navigation bar switch`() {
         assertEquals(SFS_NAVGATION_SWITCH, PicoDeviceSettings.switches["showDock"])
+    }
+
+    @Test
+    fun `update permissions and map retrieval confirmation use their own PICO switches`() {
+        assertEquals(SFS_SYSTEM_UPDATE_APP, PicoDeviceSettings.switches["appUpdateAllowed"])
+        assertEquals(SFS_SYSTEM_UPDATE_OTA, PicoDeviceSettings.switches["systemUpdateAllowed"])
+        assertEquals(SFS_BOUNDARY_CONFIRMATION_SCREEN, PicoDeviceSettings.switches["boundaryConfirmation"])
+    }
+
+    @Test
+    fun `the rebooting temporary boundary switch is excluded from automatic writes`() {
+        assertFalse(PicoDeviceSettings.switches.containsValue(SFS_ALLOW_RESET_BOUNDARY))
     }
 
     @Test

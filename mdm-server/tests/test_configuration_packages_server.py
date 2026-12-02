@@ -765,23 +765,45 @@ def test_package_duplicate_copies_saved_settings_without_publication_or_assignme
     asyncio.run(body())
 
 
-def test_dock_visibility_is_only_sent_when_managed(tmp_path):
+def test_pico_switch_settings_are_optional_and_only_deployed_when_managed(tmp_path):
     async def body():
         async with _running_server(tmp_path, {"Studio": [DEVICE_ID]}) as (session, base):
             package = await _create(session, base, "Studio")
-            basic = next(section for section in package["sections"] if section["id"] == "basic")
-            dock = next(item for item in basic["items"] if item["id"] == "showDock")
-            assert dock["kind"] == "bool" and dock["default"] is True
+            switch_keys = (
+                "showDock", "appUpdateAllowed", "systemUpdateAllowed",
+                "boundaryConfirmation",
+            )
+            items = {
+                item["id"]: item
+                for section in package["sections"] for item in section["items"]
+            }
+            for key in switch_keys:
+                assert items[key]["kind"] == "bool" and items[key]["default"] is True
+            assert "allowResetBoundary" not in items
+
             package = await _deploy_to(session, base, package, _brightness(20), "Studio")
             async with session.ws_connect(base + "/ws/device") as ws:
                 await _register(ws)
                 assert (await _receive_type(ws, "CONFIGURATION_POLICY"))["settings"] == {"brightness": 20}
-                for managed, visible in [(True, False), (True, True), (False, True)]:
-                    settings = {**_brightness(20), "showDock": {"managed": managed, "value": visible}}
+
+                for value in (False, True):
+                    switch_settings = {
+                        key: {"managed": True, "value": value} for key in switch_keys
+                    }
+                    settings = {**_brightness(20), **switch_settings}
                     package = await _deploy(session, base, package, settings=settings)
                     assert package["settings"] == settings
-                    expected = {"brightness": 20, "showDock": visible} if managed else {"brightness": 20}
-                    assert (await _receive_type(ws, "CONFIGURATION_POLICY"))["settings"] == expected
+                    assert (await _receive_type(ws, "CONFIGURATION_POLICY"))["settings"] == {
+                        "brightness": 20, **{key: value for key in switch_keys},
+                    }
+
+                unmanaged = {
+                    key: {"managed": False, "value": True} for key in switch_keys
+                }
+                settings = {**_brightness(20), **unmanaged}
+                package = await _deploy(session, base, package, settings=settings)
+                assert package["settings"] == settings
+                assert (await _receive_type(ws, "CONFIGURATION_POLICY"))["settings"] == {"brightness": 20}
 
     asyncio.run(body())
 
