@@ -5,6 +5,7 @@
 
   const MAX_WIFI_NETWORKS = 4;
   const MAX_LBE_MAP_BYTES = 512 * 1024 * 1024;
+  const TEMPORARY_BOUNDARY_KEY = 'temporaryPlayBoundary';
   const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const WIFI_ANDROID_HELP = 'Android chooses the network. Auto-connect is on for listed SSID and security matches and off for other saved networks.';
   const WIFI_ACTION_ICONS = {
@@ -77,6 +78,15 @@
   function isSettingManaged(id, draft) {
     if (id === 'lbeMap') return draft.lbeMode?.managed === true && draft.lbeMode.value === true;
     return draft[id]?.managed === true;
+  }
+
+  function temporaryBoundaryManaged(settings) {
+    return settings?.[TEMPORARY_BOUNDARY_KEY]?.managed === true;
+  }
+
+  function temporaryBoundaryReady(settings) {
+    return settings?.lbeMode?.managed === true && settings.lbeMode.value === true &&
+      isSettingManaged('lbeMap', settings) && validLbeMap(settings.lbeMap?.value);
   }
 
   function validLbeMap(value) {
@@ -252,6 +262,9 @@
           : payloadValue,
       };
     }
+    if (temporaryBoundaryManaged(settings) && !temporaryBoundaryReady(settings)) {
+      throw new Error('Temporary play boundary requires managed LBE mode On and a selected, uploaded map ZIP.');
+    }
     return settings;
   }
 
@@ -270,6 +283,20 @@
 
   function waitingHomeAppDetail(result) {
     return 'App not found on the headset (' + result.value + ').';
+  }
+
+  function temporaryBoundaryReasonDetail(reason) {
+    return ({
+      BOUNDARY_RESTART_PENDING: 'PICO is restarting to apply the temporary play boundary, then will verify the setting.',
+      BOUNDARY_MAP_REQUIRED: 'LBE mode must be On and this package must manage an uploaded map ZIP. ' +
+        'Correct the package and Save & deploy a new version.',
+      BOUNDARY_READBACK_MISMATCH: 'The play boundary readback did not match after restart. ' +
+        'Retry only checks the current value; publish a new package revision to write it again.',
+    })[reason] || '';
+  }
+
+  function temporaryBoundaryUnsupportedDetail() {
+    return 'This MDM client does not support temporary play boundary. Update the client before managing this setting.';
   }
 
   function lbeReasonDetail(key, reason) {
@@ -319,6 +346,12 @@
     if (online && device.configuration_supported !== true) {
       return ['unavailable', 'Client update needed', 'This client does not report support for configuration packages.'];
     }
+    const boundaryResult = report?.results?.[TEMPORARY_BOUNDARY_KEY];
+    if (deployment.keys.includes(TEMPORARY_BOUNDARY_KEY) && matchesDeployment(report, deployment) &&
+        boundaryResult?.status === 'waiting' && boundaryResult.reason === 'BOUNDARY_RESTART_PENDING') {
+      return ['pending', 'Waiting for headset restart' + connection,
+        temporaryBoundaryReasonDetail(boundaryResult.reason)];
+    }
     if (!matchesDeployment(report, deployment) || (!online && report.status === 'applying')) {
       return ['pending', 'Pending' + connection, 'Waiting for the device to report this deployment.'];
     }
@@ -333,7 +366,10 @@
     const applied = results.filter(status => status === 'applied').length;
     if (!results.length) return ['success', 'No managed settings' + connection, 'The device acknowledged this revision.'];
     if (results.every(status => status === 'unsupported')) {
-      return ['unavailable', 'Unsupported' + connection, 'This device could not apply the managed settings.'];
+      const detail = deployment.keys.includes(TEMPORARY_BOUNDARY_KEY) &&
+        report.results?.[TEMPORARY_BOUNDARY_KEY]?.status === 'unsupported'
+        ? temporaryBoundaryUnsupportedDetail() : 'This device could not apply the managed settings.';
+      return ['unavailable', 'Unsupported' + connection, detail];
     }
     const details = [];
     let verified = 0;
@@ -344,8 +380,19 @@
         details.push(waitingHomeAppDetail(result));
         continue;
       }
+      if (key === TEMPORARY_BOUNDARY_KEY && result?.status === 'waiting' &&
+          result.reason === 'BOUNDARY_RESTART_PENDING') {
+        details.push(temporaryBoundaryReasonDetail(result.reason));
+        continue;
+      }
+      if (key === TEMPORARY_BOUNDARY_KEY && !result) {
+        details.push('This client did not report this setting; it is not treated as applied.');
+      }
+      if (key === TEMPORARY_BOUNDARY_KEY && result?.status === 'unsupported') {
+        details.push(temporaryBoundaryUnsupportedDetail());
+      }
       if (result?.status === 'failed') {
-        const detail = lbeReasonDetail(key, result.reason);
+        const detail = temporaryBoundaryReasonDetail(result.reason) || lbeReasonDetail(key, result.reason);
         if (detail && !details.includes(detail)) details.push(detail);
       }
       if (result?.status !== 'applied') continue;
@@ -363,6 +410,9 @@
         }
       } else {
         verified++;
+        if (key === TEMPORARY_BOUNDARY_KEY) {
+          details.push('PICO verified the requested temporary play boundary value.');
+        }
         if (key === 'wifi' && result.reason === 'SAVED') {
           details.push(deployment.wifi_mode === 'android_selection'
             ? 'Wi-Fi profiles and auto-connect flags were read back. Android selects the network.'
@@ -453,8 +503,10 @@
     const label = esc(item.label);
     switch (item.kind) {
       case 'bool':
+        const boundaryDisabled = item.id === TEMPORARY_BOUNDARY_KEY &&
+          (!managed || !temporaryBoundaryReady(model.draft));
         return `<div class="settings-radios">${[true, false].map(on =>
-          `<label><input type="radio" name="setting-${esc(item.id)}" ${field} value="${on}" ${value === on ? 'checked' : ''}> ${on ? 'On' : 'Off'}</label>`).join('')}</div>`;
+          `<label><input type="radio" name="setting-${esc(item.id)}" ${field} value="${on}" ${value === on ? 'checked' : ''} ${boundaryDisabled ? 'disabled' : ''}> ${on ? 'On' : 'Off'}</label>`).join('')}</div>`;
       case 'range': {
         const formatted = esc(actualValue(item, value));
         return `<div class="settings-range"><input aria-label="${label}" aria-valuetext="${formatted}" type="range" min="${esc(item.min ?? 0)}" max="${esc(item.max ?? 100)}" step="${esc(item.step ?? 1)}" ${field} value="${esc(value)}"><output>${formatted}</output></div>`;
@@ -528,14 +580,22 @@
     const entry = draft[item.id];
     const wide = item.kind === 'wifi' || item.kind === 'schedule' || item.kind === 'package';
     const managed = item.kind === 'lbe-map' ? isSettingManaged(item.id, draft) : entry?.managed === true;
+    const boundaryReady = item.id === TEMPORARY_BOUNDARY_KEY && temporaryBoundaryReady(draft);
     const label = esc(item.label);
+    const manageState = [entry?.managed ? 'checked' : '',
+      !entry || item.id === TEMPORARY_BOUNDARY_KEY && !managed && !boundaryReady ? 'disabled' : '']
+      .filter(Boolean).join(' ');
+    const valueDisabled = !managed && item.kind !== 'lbe-map' ||
+      item.id === TEMPORARY_BOUNDARY_KEY && !boundaryReady;
     const manageControl = item.kind === 'lbe-map' ? '<span aria-hidden="true"></span>' :
-      `<label class="settings-manage"><input type="checkbox" data-manage="${esc(item.id)}" aria-label="Manage ${label}" ${entry?.managed ? 'checked' : ''} ${entry ? '' : 'disabled'}></label>`;
+      `<label class="settings-manage"><input type="checkbox" data-manage="${esc(item.id)}" aria-label="Manage ${label}"${manageState ? ' ' + manageState : ''}></label>`;
     return `<div class="settings-row${wide ? ' settings-wide' : ''}">
       ${manageControl}
       <div class="settings-label"><strong>${label}</strong><small>${esc(item.description)}</small>
-        ${item.id === 'lbeMode' ? '<small>Turning LBE off requires a headset restart.</small>' : ''}</div>
-      ${entry ? `<fieldset class="settings-value" aria-label="${label}" ${managed || item.kind === 'lbe-map' ? '' : 'disabled'}>${renderControl(item, entry.value, managed, model)}</fieldset>` :
+        ${item.id === 'lbeMode' ? '<small>Turning LBE off requires a headset restart.</small>' : ''}
+        ${item.id === TEMPORARY_BOUNDARY_KEY
+          ? '<small>The headset restarts once only if this value changes. If it already matches, no restart is needed. PICO verifies the value afterward.</small>' : ''}</div>
+      ${entry ? `<fieldset class="settings-value" aria-label="${label}"${valueDisabled ? ' disabled' : ''}>${renderControl(item, entry.value, managed, model)}</fieldset>` :
         '<span class="settings-meta">Unavailable</span>'}
     </div>`;
   }
@@ -582,7 +642,9 @@
         (report.status === 'complete' ? 'Not verified' : '');
       if (!status) return '';
       const applied = result?.status === 'applied';
-      const waiting = key === 'startupApp' && result?.status === 'waiting';
+      const boundaryWaiting = key === TEMPORARY_BOUNDARY_KEY && result?.status === 'waiting' &&
+        result.reason === 'BOUNDARY_RESTART_PENDING';
+      const waiting = (key === 'startupApp' && result?.status === 'waiting') || boundaryWaiting;
       const savedWifi = key === 'wifi' && applied && result.reason === 'SAVED';
       const launcherAccepted = key === 'startupApp' && applied;
       const resultStatus = resultStatusLabel(key, result) || status;
@@ -595,14 +657,22 @@
       };
       const explanation = homeAppDisabled
         ? 'App disabled on the headset' + (result.value ? ' (' + result.value + ')' : '')
-        : lbeReasonDetail(key, result?.reason) || specialReasons[result?.reason] || reason.charAt(0).toUpperCase() + reason.slice(1);
+        : temporaryBoundaryReasonDetail(result?.reason) ||
+          (key === TEMPORARY_BOUNDARY_KEY && result?.status === 'unsupported'
+            ? temporaryBoundaryUnsupportedDetail() : '') ||
+          (key === TEMPORARY_BOUNDARY_KEY && !result
+            ? 'This client did not report this setting; it is not treated as applied.' : '') ||
+          lbeReasonDetail(key, result?.reason) || specialReasons[result?.reason] || reason.charAt(0).toUpperCase() + reason.slice(1);
       const detail = savedWifi
         ? (deployment.wifi_mode === 'android_selection' ? 'Saved. Android selects the network.' : 'Saved')
         : launcherAccepted
           ? [resultStatus, result.value === '' ? 'PICO default' : result.value, 'Takes effect after reboot'].filter(Boolean).join(' · ')
-          : waiting ? 'Waiting · ' + waitingHomeAppDetail(result)
+          : waiting ? 'Waiting · ' + (boundaryWaiting
+            ? temporaryBoundaryReasonDetail(result.reason) : waitingHomeAppDetail(result))
           : [actual, explanation || (key === 'lbeMap' && applied
-            ? 'PICO accepted the import without reporting which map is active.' : '')].filter(Boolean).join(' · ') || status;
+            ? 'PICO accepted the import without reporting which map is active.'
+            : key === TEMPORARY_BOUNDARY_KEY && applied
+              ? 'PICO verified the requested value.' : '')].filter(Boolean).join(' · ') || status;
       return `<li class="${applied ? 'applied' : waiting ? 'waiting' : 'unverified'}">
         <span class="settings-readback-icon" role="img" aria-label="${resultStatus}">${applied ? '✓' : waiting ? '…' : '×'}</span>
         <span>${esc(item?.label || key)}</span><span class="settings-readback-value">${esc(detail)}</span>
@@ -782,7 +852,10 @@
       const fieldset = control?.closest('.settings-value');
       const section = model.sections?.find(candidate => candidate.items.some(item => item.id === 'lbeMap'));
       const item = section?.items.find(candidate => candidate.id === 'lbeMap');
-      if (!fieldset || !item) return;
+      if (!fieldset || !item) {
+        updateTemporaryBoundaryControls(model);
+        return;
+      }
 
       const active = root.document?.activeElement;
       const keepMapFocus = active && fieldset.contains?.(active);
@@ -793,11 +866,25 @@
         : null;
       fieldset.innerHTML = renderLbeMap(item, model.draft.lbeMap.value,
         isSettingManaged('lbeMap', model.draft), model);
+      updateTemporaryBoundaryControls(model);
       if (!focusKind) return;
       const replacement = focusKind === 'retry' ? fieldset.querySelector('[data-map-retry]')
         : focusKind === 'choose' ? fieldset.querySelector('[data-map-choose]')
           : fieldset.querySelector('[data-setting="lbeMap"]');
       replacement?.focus({ preventScroll: true });
+    }
+
+    function updateTemporaryBoundaryControls(model) {
+      const ready = temporaryBoundaryReady(model.draft);
+      const managed = temporaryBoundaryManaged(model.draft);
+      const manage = packagePanel.querySelector(`[data-manage="${TEMPORARY_BOUNDARY_KEY}"]`);
+      if (manage) manage.disabled = !managed && !ready;
+      const fieldset = manage?.closest('.settings-row')?.querySelector('.settings-value');
+      if (!fieldset) return;
+      fieldset.disabled = !managed || !ready;
+      fieldset.querySelectorAll(`[data-setting="${TEMPORARY_BOUNDARY_KEY}"]`).forEach(input => {
+        input.disabled = !managed || !ready;
+      });
     }
 
     async function uploadLbeMap(model, file) {
@@ -1028,6 +1115,9 @@
       else if (catalogState.stale) deployReason = 'Reload package before deploying.';
       else if (configurationAvailable === false) deployReason = 'Configuration packages are unavailable. Wait for the server to recover.';
       else if (isSettingManaged('lbeMap', model.draft) && !validLbeMap(model.draft.lbeMap?.value)) deployReason = 'Select a map ZIP before enabling LBE mode.';
+      else if (temporaryBoundaryManaged(model.draft) && !temporaryBoundaryReady(model.draft)) {
+        deployReason = 'Temporary play boundary requires managed LBE mode On and a selected, uploaded map ZIP.';
+      }
       else if (!model.name.trim()) deployReason = 'Enter a package name before deploying.';
       updateDeployAction(footer.querySelector('[data-policy-action="deploy"]'), packagePanel.querySelector('[data-deploy-hint]'), deployReason);
       packagePanel.querySelector('[data-policy-action="delete"]').disabled = locked;
@@ -1212,6 +1302,9 @@
       } else if (profile.lbe_mode === false) {
         lbeDetail = ' LBE mode will turn off. Any selected ZIP stays in this package for the next On deployment.';
       }
+      const boundaryDetail = profile.temporary_play_boundary === true
+        ? ' Temporary play boundary requires LBE mode On and a managed, uploaded map ZIP. The headset restarts once only if the value changes; if it already matches, no restart is needed. PICO verifies the value after restart.'
+        : '';
       if (profile.clear) {
         return confirmAction('Stop managing settings for "' + groupName + '" (' + deviceCount + ')?\n\n' +
           'This stops managing all settings for this group and leaves current device values in place. ' +
@@ -1222,13 +1315,13 @@
       }
       if (profile.use_current) {
         return confirmAction('Deploy the current version of "' + packageDisplayName(packageId, profile.name) + '" to "' + groupName +
-          '" (' + deviceCount + ')?\n\n' + delivery + lbeDetail);
+          '" (' + deviceCount + ')?\n\n' + delivery + lbeDetail + boundaryDetail);
       }
       const detail = groupName
         ? 'This deploys the saved settings again as a new version to all groups using it.'
         : 'This saves your edits and deploys them.';
       return confirmAction('Deploy "' + packageDisplayName(packageId, editorName ?? profile.name) + '" to ' + groupCount + ' and ' + deviceCount +
-        '?\n\n' + detail + ' ' + delivery + lbeDetail);
+        '?\n\n' + detail + ' ' + delivery + lbeDetail + boundaryDetail);
     }
 
     async function request(model, action, body) {
@@ -1256,7 +1349,8 @@
           const lbeMap = lbeMode === true && body.settings.lbeMap?.managed === true
             ? body.settings.lbeMap.value : null;
           if (!confirmDeployment({ ...fresh, lbe_mode: lbeMode,
-            lbe_map_name: validLbeMap(lbeMap) ? lbeMap.name : null },
+            lbe_map_name: validLbeMap(lbeMap) ? lbeMap.name : null,
+            temporary_play_boundary: temporaryBoundaryManaged(body.settings) },
           { editorName: model.name.trim(), packageId: model.id })) return;
           writing = true;
           data = await api(path + '/save-and-deploy', 'POST', { ...body, expected_impact: fresh.impact.token });
@@ -1663,6 +1757,7 @@
         }
         target.closest('.settings-row').querySelector('.settings-value').disabled = !target.checked;
         if (manage === 'lbeMode') renderLbeMapControl(model);
+        if (manage === TEMPORARY_BOUNDARY_KEY) updateTemporaryBoundaryControls(model);
         const section = target.closest('[data-settings-section]');
         section.querySelector('.settings-count').textContent =
           sectionCount(model.sections.find(candidate => candidate.id === section.dataset.settingsSection), model.draft);

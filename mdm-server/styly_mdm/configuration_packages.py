@@ -34,6 +34,11 @@ _LBE_MODE_FAILURE_REASONS = {
     "MAP_REQUIRED", "MAP_NOT_LOADED", "MAP_ACTIVE_MISMATCH", "MAP_VERIFICATION_UNAVAILABLE",
 }
 _LBE_REPORT_REASONS = set(_LBE_MAP_RESULT_STATUSES) | _LBE_MODE_FAILURE_REASONS
+_TEMPORARY_BOUNDARY_REPORT_REASONS = {
+    "BOUNDARY_RESTART_PENDING": {"waiting"},
+    "BOUNDARY_MAP_REQUIRED": {"failed"},
+    "BOUNDARY_READBACK_MISMATCH": {"failed"},
+}
 
 
 class PackageError(ValueError):
@@ -94,6 +99,9 @@ SECTIONS = [
     ]},
     {"id": "safety", "title": "Safety & sensors", "description": "Safety boundaries and device sensors", "items": [
         _item("securityZone", "Safety zone", "Enable the permanent safety zone.", "bool", False),
+        _item("temporaryPlayBoundary", "Temporary play boundary",
+              "Allow temporary boundary changes. Requires LBE mode On and a managed, uploaded map ZIP.",
+              "bool", False),
         _item("boundaryConfirmation", "Map retrieval confirmation",
               "Show a confirmation popup after PICO retrieves an LBE map.", "bool", True),
         _item("proximity", "Proximity sensor", "Enable the proximity sensor.", "bool", False),
@@ -212,6 +220,9 @@ def validate_settings(settings):
     _validate_delays(managed)
     if managed.get("lbeMode") is True and "lbeMap" not in managed:
         raise PackageError("Select an LBE map ZIP before enabling LBE mode")
+    if "temporaryPlayBoundary" in managed and (
+            managed.get("lbeMode") is not True or "lbeMap" not in managed):
+        raise PackageError("Temporary play boundary requires managed LBE mode On and a managed map ZIP")
     return result
 
 
@@ -307,6 +318,13 @@ def public_configuration_state(raw):
         if status == "waiting":
             if key == "startupApp" and reason == "APP_NOT_INSTALLED" and value and _valid_value(item, value):
                 results[key] = {"status": status, "value": value, "reason": reason}
+            elif (key == "temporaryPlayBoundary"
+                  and reason == "BOUNDARY_RESTART_PENDING"
+                  and (value is None or type(value) is bool)):
+                clean = {"status": status, "reason": reason}
+                if type(value) is bool:
+                    clean["value"] = value
+                results[key] = clean
             continue
         if status not in ("applied", "failed", "unsupported"):
             continue
@@ -321,6 +339,10 @@ def public_configuration_state(raw):
                 if status != "failed" or reason not in _LBE_MODE_FAILURE_REASONS:
                     continue
             else:
+                continue
+            clean["reason"] = reason
+        elif key == "temporaryPlayBoundary" and isinstance(reason, str) and reason in _TEMPORARY_BOUNDARY_REPORT_REASONS:
+            if status not in _TEMPORARY_BOUNDARY_REPORT_REASONS[reason]:
                 continue
             clean["reason"] = reason
         elif key == "startupApp" and status == "failed" and reason == "APP_DISABLED":
