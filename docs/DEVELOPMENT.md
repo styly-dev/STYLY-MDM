@@ -1229,8 +1229,9 @@ device-reachable console address.
 
 > **Transfer throttling.** An `INSTALL_APK` or a `PUSH_FILES` targeting a large group
 > would otherwise make every device pull the file from the server at the same instant
-> (an APK can be up to 2 GiB, a push bundle likewise), spiking LAN/server bandwidth.
-> Instead the server owns a pool of **N** transfer slots
+> and strain LAN/server bandwidth. The streamed APK upload limit is 4 GiB.
+> Push/Sync accepts up to 2 GiB of source files per job.
+> The server owns a pool of **N** transfer slots
 > (`MDM_MAX_CONCURRENT_TRANSFERS` env var / `--max-concurrent-transfers` flag,
 > default **5**). Install, Push and Sync reserve a slot before command dispatch.
 > Venue maps reserve one when the headset requests bytes and release it when the
@@ -1244,8 +1245,10 @@ device-reachable console address.
 > would strand the coroutines already parked on the old object and briefly allow twice
 > the cap.
 >
-> APK installation retains its existing completion and `MDM_TRANSFER_TIMEOUT`
-> (default **600 seconds**) handling. Every job-v1 Push
+> An APK transfer slot expires after `MDM_TRANSFER_TIMEOUT` (default **600 seconds**).
+> A 4 GiB APK needs about 57 Mbit/s of sustained throughput per headset to finish
+> within that window. A slower download may still be running when its slot is
+> released. Every job-v1 Push
 > download requires an assignment-scoped HTTP lease. Its transfer slot ends before
 > validation or when the HTTP watchdog stops a stalled transfer; WebSocket loss
 > alone does not release it. See [Push ownership](PUSH_JOBS.md#ownership-model) and

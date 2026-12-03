@@ -80,7 +80,8 @@ logging.getLogger("aiohttp.access").addFilter(_RedactPushLeaseFilter())
 DATA_DIR = Path(os.environ.get("MDM_DATA_DIR", ".")).resolve()
 
 APK_DIR = DATA_DIR / "apks"
-MAX_APK_SIZE = 2 * 1024 * 1024 * 1024  # 2 GiB
+MAX_APK_SIZE_GIB = 4
+MAX_APK_SIZE = MAX_APK_SIZE_GIB * 1024**3
 
 # The signed styly-mdm-client APK matching this server is bundled inside the wheel
 # (read-only package data) and seeded into APK_DIR on startup, so the console can
@@ -4042,13 +4043,17 @@ async def upload_apk_handler(request: web.Request) -> web.Response:
                     break
                 size += len(chunk)
                 if size > MAX_APK_SIZE:
-                    destination.unlink(missing_ok=True)
-                    return web.json_response({"error": "APK exceeds 2 GiB limit"}, status=413)
+                    break
                 f.write(chunk)
     except Exception as e:
         destination.unlink(missing_ok=True)
         log.exception("Failed to store uploaded APK")
         return web.json_response({"error": f"Failed to store APK: {e}"}, status=500)
+
+    # Windows can delete the partial upload only after its handle closes.
+    if size > MAX_APK_SIZE:
+        destination.unlink(missing_ok=True)
+        return web.json_response({"error": f"APK exceeds {MAX_APK_SIZE_GIB} GiB limit"}, status=413)
 
     if size == 0:
         destination.unlink(missing_ok=True)
@@ -4339,9 +4344,10 @@ def create_app() -> web.Application:
     # Ensure the writable data directory exists before loading/saving the registry.
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     load_registry()
+    # The streamed APK route enforces its larger limit independently.
     app = web.Application(
         middlewares=[_guard_management_request],
-        client_max_size=max(MAX_APK_SIZE, MAX_BUNDLE_SIZE) + 10 * 1024 * 1024)
+        client_max_size=MAX_BUNDLE_SIZE + 10 * 1024 * 1024)
 
     app[_ADMIN_HOSTS] = _configured_admin_hosts()
     app[_LOGGED_REJECTED_HOSTS] = set()

@@ -1,11 +1,12 @@
-"""Regression coverage for device download URLs returned by APK uploads."""
+"""Regression coverage for APK upload limits and device download URLs."""
 
 import asyncio
+from pathlib import Path
 from unittest.mock import Mock
 
 import aiohttp
 from aiohttp import web
-from aiohttp.test_utils import TestServer
+from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
 from server_test_helpers import reset_server_state
@@ -101,3 +102,45 @@ def test_uploaded_apk_remains_downloadable(app, monkeypatch):
                 assert await response.read() == payload
 
     asyncio.run(body())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("size", (1024, 1025))
+async def test_streamed_apk_upload_enforces_its_own_limit(monkeypatch, size):
+    destination = server.APK_DIR / "app.apk"
+    monkeypatch.setattr(server, "MAX_APK_SIZE", 1024)
+
+    # Simulate Windows refusing to unlink this upload while its handle is open.
+    real_open = Path.open
+    real_unlink = Path.unlink
+    output = None
+
+    def track_open(path, *args, **kwargs):
+        nonlocal output
+        handle = real_open(path, *args, **kwargs)
+        if path == destination:
+            output = handle
+        return handle
+
+    def check_unlink(path, *args, **kwargs):
+        if path == destination and output is not None and not output.closed:
+            raise PermissionError("Cannot delete an open APK upload")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", track_open)
+    monkeypatch.setattr(Path, "unlink", check_unlink)
+    app = web.Application(client_max_size=512)
+    app.router.add_post("/api/apks", server.upload_apk_handler)
+    form = aiohttp.FormData()
+    form.add_field("apk", b"a" * size, filename="app.apk")
+    async with TestClient(TestServer(app)) as client:
+        async with client.post("/api/apks", data=form) as response:
+            body = await response.json()
+            if size == 1024:
+                assert response.status == 200
+                assert body["size"] == size
+                assert destination.read_bytes() == b"a" * size
+            else:
+                assert response.status == 413
+                assert body["error"] == "APK exceeds 4 GiB limit"
+                assert not destination.exists()
