@@ -146,6 +146,10 @@ internal data class ConfigurationPackageDependencies(
         { _, _, _, _ -> throw IOException("Map download is unavailable") },
     val importLbeMap: (String) -> LbeMapImportResult = { LbeMapImportResult.FAILED },
     val activeLbeMap: (String) -> ActiveLbeMap = { ActiveLbeMap.UNKNOWN },
+    val enableLbeSafetyZone: (() -> Boolean) -> JSONObject = {
+        settingOutcome("unsupported", reason = "UNSUPPORTED")
+    },
+    val readLbeSafetyZone: () -> Boolean = { throw PicoDeviceSettings.SettingFailure("READ_FAILED") },
     val cancelLbeMapTransfer: (ConfigurationVersion?) -> Unit = {},
     val applyTemporaryBoundary: (ConfigurationVersion, Boolean, String, BoundaryWrite, () -> Boolean, () -> Boolean) -> JSONObject =
         { _, _, _, _, _, _ -> settingOutcome("unsupported", reason = "UNSUPPORTED") },
@@ -663,6 +667,7 @@ internal class ConfigurationPackageController(
         val mapDescriptor = LbeMapDescriptor.parse(policy.values.opt("lbeMap"))
         val managesBoundary = policy.values.has("temporaryPlayBoundary")
         val invalidMapPolicy = requestedLbeMode && mapDescriptor == null
+        val missingSafetyZone = requestedLbeMode && policy.values.opt("securityZone") != true
         val mapRequested = requestedLbeMode && mapDescriptor != null
         val previousMap = journal?.latest?.takeIf { it.version.packageId == version.packageId }
             ?.results?.optJSONObject("lbeMap")
@@ -702,12 +707,16 @@ internal class ConfigurationPackageController(
             }
             publishScreenState()
 
-            if (invalidMapPolicy) {
+            if (invalidMapPolicy || missingSafetyZone) {
+                val modeReason = if (invalidMapPolicy) "MAP_REQUIRED" else "LBE_SAFETY_ZONE_REQUIRED"
                 results.put("lbeMap", settingOutcome(
                     "failed",
-                    reason = if (!hasMapDescriptor) "MAP_REQUIRED" else "INVALID_VALUE",
+                    reason = if (invalidMapPolicy && hasMapDescriptor) "INVALID_VALUE" else modeReason,
                 ))
-                results.put("lbeMode", settingOutcome("failed", reason = "MAP_REQUIRED"))
+                results.put("lbeMode", settingOutcome("failed", reason = modeReason))
+                if (missingSafetyZone && scalarValues.remove("securityZone") != null) {
+                    results.put("securityZone", settingOutcome("failed", reason = "INVALID_VALUE"))
+                }
                 applyScalarsAndWifi(
                     policy, version, attempt, results, scalarValues, applyScalars, overwriteScalars,
                     checkExistingWifi, isCurrent,
@@ -755,6 +764,10 @@ internal class ConfigurationPackageController(
                             } else {
                                 results.put("lbeMap", mapOutcome.map)
                                 results.put("lbeMode", mapOutcome.mode)
+                                mapOutcome.safetyZone?.let {
+                                    results.put("securityZone", it)
+                                    scalarValues.remove("securityZone")
+                                }
                                 applyScalarsAndWifi(
                                     policy, version, attempt.copy(retryMapOnDelivery = retryMapOnDelivery),
                                     results, scalarValues, currentWriter, overwriteScalars,
@@ -788,6 +801,7 @@ internal class ConfigurationPackageController(
         val map: JSONObject,
         val mode: JSONObject = settingOutcome("failed", reason = "MAP_REQUIRED"),
         val verifiedPath: String? = null,
+        val safetyZone: JSONObject? = null,
     )
 
     private fun applyMap(
@@ -813,10 +827,16 @@ internal class ConfigurationPackageController(
             }
             return state
         }
-        fun verified(file: File) = LbeOutcome(
+        fun verified(file: File, safetyZone: JSONObject) = LbeOutcome(
             settingOutcome("applied", descriptor.toJson(), "MAP_ACTIVE_VERIFIED"),
             settingOutcome("applied", true),
             file.absolutePath,
+            safetyZone,
+        )
+        fun blockedBySafetyZone(safetyZone: JSONObject) = LbeOutcome(
+            settingOutcome("failed", descriptor.toJson(), "LBE_SAFETY_ZONE_REQUIRED"),
+            settingOutcome("failed", reason = "LBE_SAFETY_ZONE_REQUIRED"),
+            safetyZone = safetyZone,
         )
 
         checkCurrent()
@@ -825,21 +845,45 @@ internal class ConfigurationPackageController(
         val acquisition = dependencies.acquireLbeMap(descriptor, transfer, version, isCurrent)
         checkCurrent()
         val file = acquisition.file
+        val safetyZoneBeforeImport = dependencies.enableLbeSafetyZone { isCurrent() && sdkIsCurrent() }
+        checkCurrent()
+        if (safetyZoneBeforeImport.optString("status") != "applied" || safetyZoneBeforeImport.opt("value") != true) {
+            return blockedBySafetyZone(safetyZoneBeforeImport)
+        }
         if (managesBoundary || (canReuse && acquisition.verifiedCacheHit)) {
             val state = activeMap(file)
-            if (state == ActiveLbeMap.MATCH) return verified(file)
+            if (state == ActiveLbeMap.MATCH) return verified(file, safetyZoneBeforeImport)
             // Import can reset the boundary. Require positive evidence that this ZIP is not active.
             if (managesBoundary && state != ActiveLbeMap.DIFFERENT && state != ActiveLbeMap.MODE_OFF) {
-                return LbeOutcome(settingOutcome("failed", descriptor.toJson(), "MAP_VERIFICATION_UNAVAILABLE"))
+                return LbeOutcome(
+                    settingOutcome("failed", descriptor.toJson(), "MAP_VERIFICATION_UNAVAILABLE"),
+                    safetyZone = safetyZoneBeforeImport,
+                )
             }
-        }
-        when (dependencies.importLbeMap(file.absolutePath)) {
-            LbeMapImportResult.FAILED -> return LbeOutcome(settingOutcome("failed", reason = "MAP_IMPORT_FAILED"))
-            LbeMapImportResult.CALLBACK_TIMEOUT -> return LbeOutcome(settingOutcome("failed", reason = "CALLBACK_TIMEOUT"))
-            LbeMapImportResult.ACCEPTED -> Unit
         }
 
         checkCurrent()
+        val imported = dependencies.importLbeMap(file.absolutePath)
+        checkCurrent()
+        val safetyZoneAfterImport = try {
+            if (dependencies.readLbeSafetyZone()) settingOutcome("applied", true)
+            else settingOutcome("failed", false, "READBACK_MISMATCH")
+        } catch (failure: LinkageError) {
+            settingsFailureOutcome(failure, "READ_FAILED")
+        } catch (failure: Exception) {
+            settingsFailureOutcome(failure, "READ_FAILED")
+        }
+        checkCurrent()
+        val importFailure = when (imported) {
+            LbeMapImportResult.FAILED -> "MAP_IMPORT_FAILED"
+            LbeMapImportResult.CALLBACK_TIMEOUT -> "CALLBACK_TIMEOUT"
+            LbeMapImportResult.ACCEPTED -> null
+        }
+        if (importFailure != null) {
+            return LbeOutcome(settingOutcome("failed", reason = importFailure), safetyZone = safetyZoneAfterImport)
+        }
+        if (safetyZoneAfterImport.optString("status") != "applied") return blockedBySafetyZone(safetyZoneAfterImport)
+
         // A large transfer or import may span a TobService reconnect. Resolve the
         // writer after that wait and use the same live binding for LBE On and scalars.
         val applyCurrentScalars = dependencies.scalarWriter() ?: throw StaleConfigurationException()
@@ -851,17 +895,25 @@ internal class ConfigurationPackageController(
         }
         checkCurrent()
         if (mode.optString("status") != "applied" || mode.opt("value") != true) {
-            return LbeOutcome(settingOutcome("failed", descriptor.toJson(), "MAP_MODE_NOT_APPLIED"), mode)
+            return LbeOutcome(
+                settingOutcome("failed", descriptor.toJson(), "MAP_MODE_NOT_APPLIED"),
+                mode,
+                safetyZone = safetyZoneAfterImport,
+            )
         }
         val state = activeMap(file)
         val reason = when (state) {
-            ActiveLbeMap.MATCH -> return verified(file)
+            ActiveLbeMap.MATCH -> return verified(file, safetyZoneAfterImport)
             ActiveLbeMap.DIFFERENT -> "MAP_ACTIVE_MISMATCH"
             ActiveLbeMap.MODE_OFF, ActiveLbeMap.UNKNOWN, ActiveLbeMap.UNRECOGNIZED_RESULT -> "MAP_VERIFICATION_UNAVAILABLE"
         }
         val modeResult = if (state == ActiveLbeMap.MODE_OFF) settingOutcome("failed", false, "READBACK_MISMATCH")
             else settingOutcome("failed", mode.opt("value"), reason)
-        return LbeOutcome(settingOutcome("failed", descriptor.toJson(), reason), modeResult)
+        return LbeOutcome(
+            settingOutcome("failed", descriptor.toJson(), reason),
+            modeResult,
+            safetyZone = safetyZoneAfterImport,
+        )
     }
 
     private fun applyScalarsAndWifi(
@@ -1105,6 +1157,16 @@ private fun productionDependencies(context: Context): ConfigurationPackageDepend
         activeLbeMap = { path ->
             (ToBServiceHelper.getInstance().serviceBinder as? IToBServiceProxy)
                 ?.let { PicoDeviceSettings(context, it).activeLbeMap(path) } ?: ActiveLbeMap.UNKNOWN
+        },
+        enableLbeSafetyZone = { isCurrent ->
+            (ToBServiceHelper.getInstance().serviceBinder as? IToBServiceProxy)
+                ?.let { PicoDeviceSettings(context, it).enableSafetyZoneForLbe(isCurrent) }
+                ?: settingOutcome("failed", reason = "READ_FAILED")
+        },
+        readLbeSafetyZone = {
+            (ToBServiceHelper.getInstance().serviceBinder as? IToBServiceProxy)
+                ?.let { PicoDeviceSettings(context, it).readSafetyZone() }
+                ?: throw PicoDeviceSettings.SettingFailure("READ_FAILED")
         },
         cancelLbeMapTransfer = lbeMapStore::cancelLbeMapTransfer,
         applyTemporaryBoundary = { version, target, mapPath, write, isCurrent, onRestartPending ->

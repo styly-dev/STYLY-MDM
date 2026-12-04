@@ -29,11 +29,15 @@ _LBE_MAP_RESULT_STATUSES = {
     "MAP_REQUIRED": {"failed"},
     "MAP_DOWNLOAD_FAILED": {"failed"},
     "MAP_IMPORT_FAILED": {"failed"},
+    "LBE_SAFETY_ZONE_REQUIRED": {"failed"},
 }
 _LBE_MODE_FAILURE_REASONS = {
     "MAP_REQUIRED", "MAP_NOT_LOADED", "MAP_ACTIVE_MISMATCH", "MAP_VERIFICATION_UNAVAILABLE",
+    "LBE_SAFETY_ZONE_REQUIRED",
 }
 _LBE_REPORT_REASONS = set(_LBE_MAP_RESULT_STATUSES) | _LBE_MODE_FAILURE_REASONS
+LBE_SAFETY_ZONE_REQUIRED_MESSAGE = "Set Safety zone to Manage and On before deploying LBE mode On."
+_SECURITY_ZONE_FAILURE_REASONS = {"LBE_MODE_OFF_REQUIRED"}
 _TEMPORARY_BOUNDARY_REPORT_REASONS = {
     "BOUNDARY_RESTART_PENDING": {"waiting"},
     "BOUNDARY_RETRY_REQUIRED": {"failed"},
@@ -205,7 +209,7 @@ def _validate_value(key, value, *, managed):
     return value
 
 
-def validate_settings(settings):
+def validate_settings(settings, *, require_lbe_safety_zone=False):
     """Validate package settings against the current setting catalog."""
     if not isinstance(settings, dict):
         raise PackageError("settings must be an object")
@@ -221,10 +225,18 @@ def validate_settings(settings):
     _validate_delays(managed)
     if managed.get("lbeMode") is True and "lbeMap" not in managed:
         raise PackageError("Select an LBE map ZIP before enabling LBE mode")
+    if require_lbe_safety_zone and lbe_safety_zone_conflict(result):
+        raise PackageError(LBE_SAFETY_ZONE_REQUIRED_MESSAGE, code="lbe_safety_zone_required")
     if "temporaryPlayBoundary" in managed and (
             managed.get("lbeMode") is not True or "lbeMap" not in managed):
         raise PackageError("Temporary play boundary requires managed LBE mode On and a managed map ZIP")
     return result
+
+
+def lbe_safety_zone_conflict(settings):
+    """Return whether managed LBE On lacks an explicitly managed Safety zone On."""
+    managed = managed_settings(settings)
+    return managed.get("lbeMode") is True and managed.get("securityZone") is not True
 
 
 def managed_settings(settings):
@@ -341,6 +353,9 @@ def public_configuration_state(raw):
                     continue
             else:
                 continue
+            clean["reason"] = reason
+        elif (key == "securityZone" and status == "failed" and isinstance(reason, str)
+              and reason in _SECURITY_ZONE_FAILURE_REASONS):
             clean["reason"] = reason
         elif key == "temporaryPlayBoundary" and isinstance(reason, str) and reason in _TEMPORARY_BOUNDARY_REPORT_REASONS:
             if status not in _TEMPORARY_BOUNDARY_REPORT_REASONS[reason]:

@@ -7,6 +7,7 @@
   const MAX_LBE_MAP_BYTES = 512 * 1024 * 1024;
   const TEMPORARY_BOUNDARY_KEY = 'temporaryPlayBoundary';
   const MISSING_LBE_MAP_MESSAGE = 'The selected LBE map ZIP is missing from the server library. Upload it again or select another ZIP.';
+  const LBE_SAFETY_ZONE_REQUIRED_MESSAGE = 'Select Manage and On for Safety zone before deploying LBE mode On.';
   const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   const WIFI_ANDROID_HELP = 'Android chooses the network. Auto-connect is on for listed SSID and security matches and off for other saved networks.';
   const WIFI_ACTION_ICONS = {
@@ -83,6 +84,15 @@
 
   function temporaryBoundaryManaged(settings) {
     return settings?.[TEMPORARY_BOUNDARY_KEY]?.managed === true;
+  }
+
+  function safetyZoneReady(settings) {
+    return settings?.securityZone?.managed === true && settings.securityZone.value === true;
+  }
+
+  function lbeSafetyZoneConflict(settings) {
+    return settings?.lbeMode?.managed === true && settings.lbeMode.value === true &&
+      !safetyZoneReady(settings);
   }
 
   function selectedMapMissing(model) {
@@ -272,6 +282,9 @@
     if (selectedLbeMapMissing) {
       throw new Error(MISSING_LBE_MAP_MESSAGE);
     }
+    if (lbeSafetyZoneConflict(draft)) {
+      throw new Error(LBE_SAFETY_ZONE_REQUIRED_MESSAGE);
+    }
     if (temporaryBoundaryManaged(settings) && !temporaryBoundaryReady(settings)) {
       throw new Error('Temporary play boundary requires managed LBE mode On and a selected, uploaded map ZIP.');
     }
@@ -320,12 +333,16 @@
   }
 
   function lbeReasonDetail(key, reason) {
+    if (key === 'securityZone' && reason === 'LBE_MODE_OFF_REQUIRED') {
+      return 'PICO could not confirm LBE mode Off. Keep Safety zone On, deploy LBE Off, then retry.';
+    }
     if (key !== 'lbeMap' && key !== 'lbeMode') return '';
     if (reason === 'CALLBACK_TIMEOUT') {
       return key === 'lbeMode' ? 'PICO did not confirm the LBE mode in time.'
         : 'PICO did not confirm the import in time. The import may still be running.';
     }
     return ({
+      LBE_SAFETY_ZONE_REQUIRED: 'Safety zone On was not confirmed. Check that the package manages it On and the headset reports it On, then retry.',
       MAP_ACTIVE_VERIFIED: 'PICO confirmed that the selected map is active.',
       MAP_ACTIVE_UNVERIFIED: 'Map import succeeded, but the active map cannot be confirmed.',
       MAP_ACTIVE_MISMATCH: 'PICO reports a different active map than the selected ZIP.',
@@ -532,7 +549,7 @@
         const boundaryDisabled = item.id === TEMPORARY_BOUNDARY_KEY &&
           (!managed || !temporaryBoundaryReady(model.draft, selectedMapMissing(model)));
         return `<div class="settings-radios">${[true, false].map(on =>
-          `<label><input type="radio" name="setting-${esc(item.id)}" ${field} value="${on}" ${value === on ? 'checked' : ''} ${boundaryDisabled ? 'disabled' : ''}> ${on ? 'On' : 'Off'}</label>`).join('')}</div>`;
+          `<label><input type="radio" name="setting-${esc(item.id)}" ${field} value="${on}" ${value === on ? 'checked' : ''} ${boundaryDisabled || item.id === 'lbeMode' && on && !safetyZoneReady(model.draft) ? 'disabled' : ''}> ${on ? 'On' : 'Off'}</label>`).join('')}</div>`;
       case 'range': {
         const formatted = esc(actualValue(item, value));
         return `<div class="settings-range"><input aria-label="${label}" aria-valuetext="${formatted}" type="range" min="${esc(item.min ?? 0)}" max="${esc(item.max ?? 100)}" step="${esc(item.step ?? 1)}" ${field} value="${esc(value)}"><output>${formatted}</output></div>`;
@@ -570,7 +587,7 @@
     const busy = model.uploading === true;
     const loading = model.mapsStatus === 'loading';
     const listFailed = model.mapsStatus === 'failed';
-    const mapControlsDisabled = !managed || busy || loading;
+    const mapControlsDisabled = !managed || lbeSafetyZoneConflict(model.draft) || busy || loading;
     const retry = listFailed || loading
       ? `<button class="btn-outline" type="button" data-map-retry ${loading ? 'aria-disabled="true"' : ''}>Retry map list</button>` : '';
     const unavailable = selectedMapUnavailable
@@ -619,7 +636,7 @@
     return `<div class="settings-row${wide ? ' settings-wide' : ''}">
       ${manageControl}
       <div class="settings-label"><strong>${label}</strong><small>${esc(item.description)}</small>
-        ${item.id === 'lbeMode' ? '<small>Turning LBE off requires a headset restart.</small>' : ''}
+        ${item.id === 'lbeMode' ? '<small>Safety zone must be managed On before deploying LBE mode On.</small>' : ''}
         ${item.id === TEMPORARY_BOUNDARY_KEY
           ? '<small>The headset restarts once only if this value changes. If it already matches, no restart is needed. PICO verifies the value afterward.</small>' : ''}</div>
       ${entry ? `<fieldset class="settings-value" aria-label="${label}"${valueDisabled ? ' disabled' : ''}>${renderControl(item, entry.value, managed, model)}</fieldset>` :
@@ -1119,6 +1136,12 @@
       hint.textContent = reason;
     }
 
+    function updateLbeModeControls(model) {
+      packagePanel.querySelectorAll('[data-setting="lbeMode"]').forEach(input => {
+        if (input.value === 'true') input.disabled = !safetyZoneReady(model.draft);
+      });
+    }
+
     function updateCreateControls() {
       const disabled = creating || configurationAvailable === false;
       const input = createForm.querySelector('input');
@@ -1131,6 +1154,7 @@
       const model = current;
       const footer = packagePanel.querySelector('.settings-actions');
       if (!model || !footer) return;
+      updateLbeModeControls(model);
       const catalogState = currentCatalogState(model);
       const changed = hasChanges(model);
       const locked = model.busy || model.uploading || model.conflict || catalogState.stale || catalogState.removed || configurationAvailable === false;
@@ -1146,6 +1170,7 @@
       else if (selectedMapMissing(model)) {
         deployReason = MISSING_LBE_MAP_MESSAGE;
       }
+      else if (lbeSafetyZoneConflict(model.draft)) deployReason = LBE_SAFETY_ZONE_REQUIRED_MESSAGE;
       else if (isSettingManaged('lbeMap', model.draft) && !validLbeMap(model.draft.lbeMap?.value)) deployReason = 'Select a map ZIP before enabling LBE mode.';
       else if (temporaryBoundaryManaged(model.draft) && !temporaryBoundaryReady(model.draft)) {
         deployReason = 'Temporary play boundary requires managed LBE mode On and a selected, uploaded map ZIP.';
@@ -1776,6 +1801,7 @@
           model.message = '';
           model.uploadError = '';
         }
+        if (manage === 'securityZone') renderLbeMapControl(model);
         if (manage === 'wifi') {
           if (!target.checked) {
             model.draft.wifi.value = structuredClone(model.saved.wifi.value);
@@ -1820,6 +1846,9 @@
           entry.value = target.value === 'true';
           model.error = false;
           model.message = '';
+          renderLbeMapControl(model);
+        } else if (setting === 'securityZone' && target.type === 'radio') {
+          entry.value = target.value === 'true';
           renderLbeMapControl(model);
         } else if (setting === 'startupApp') {
           entry.value = target.value;
