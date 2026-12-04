@@ -83,6 +83,12 @@ payloads and parser exception details that could contain artifact lease tokens.
 state transitions, Resume/Cancel/Retry eligibility, retention, recovery, deployment
 compatibility, and message sequences.
 
+## Bulk distribution benchmarking
+
+The [HTTP distribution baseline](benchmarks/HTTP_DISTRIBUTION.md) covers APK
+Install, Push Files, and Sync Folder. It includes a loopback runner, metric
+definitions, and a PICO measurement procedure for the existing dev environment.
+
 ## Building the MDM Client
 
 ### Build from CLI
