@@ -220,11 +220,22 @@ internal class PicoLbeMode(
     }
 }
 
+private fun awaitCallback(register: (IIntCallback) -> Unit): Int {
+    val result = CompletableFuture<Int>()
+    register(object : IIntCallback.Stub() {
+        override fun callback(value: Int) { result.complete(value) }
+    })
+    return result.get(2, TimeUnit.SECONDS)
+}
+
 /** Applies persistent PUI settings off the main thread and reads them back after all writes. */
 internal class PicoDeviceSettings(
     private val context: Context,
     private val service: IToBServiceProxy,
     private val lbeMode: PicoLbeMode = PicoLbeMode(service),
+    private val readSwitchStatus: (PBS_SystemFunctionSwitchEnum) -> Int = { key ->
+        awaitCallback { service.pbsGetSwitchSystemFunctionStatus(key, it, 0) }
+    },
     private val nowElapsed: () -> Long = SystemClock::elapsedRealtime,
 ) {
     companion object {
@@ -288,7 +299,39 @@ internal class PicoDeviceSettings(
             }
         }
 
-        switches.keys.forEach(::configure)
+        fun verify(key: String, target: Any): JSONObject = try {
+            if (key == "lbeMode" && target == true) {
+                val stable = awaitStableAvailability(isAvailable = lbeMode::isEnabled, nowElapsed = nowElapsed)
+                val actual = lbeMode.isEnabled()
+                if (stable && actual) settingOutcome("applied", true)
+                else settingOutcome("failed", actual, "READBACK_MISMATCH")
+            } else {
+                val actual = read(key)
+                val value = if (actual is PicoShutdownSchedule) actual.toJson() else actual
+                if (matches(key, actual, target)) settingOutcome("applied", value)
+                else settingOutcome("failed", value, "READBACK_MISMATCH")
+            }
+        } catch (failure: LinkageError) {
+            settingsFailureOutcome(failure, "READ_FAILED")
+        } catch (failure: Exception) {
+            settingsFailureOutcome(failure, "READ_FAILED")
+        }
+
+        // PICO may reject a request to stop LBE once Safety zone is off.
+        val stopLbeFirst = values.opt("lbeMode") == false && values.opt("securityZone") == false
+        if (stopLbeFirst) {
+            configure("lbeMode")
+            written.remove("lbeMode")?.let { results.put("lbeMode", verify("lbeMode", it)) }
+            if (results.optJSONObject("lbeMode")?.optString("status") == "applied") {
+                configure("securityZone")
+            } else {
+                results.put("securityZone", settingOutcome("failed", reason = "LBE_MODE_OFF_REQUIRED"))
+            }
+        }
+
+        switches.keys.forEach { key ->
+            if (!stopLbeFirst || key != "securityZone") configure(key)
+        }
         configure("brightness")
         configure("developerMenu")
 
@@ -302,7 +345,7 @@ internal class PicoDeviceSettings(
         if (!screenFirst) configure("screenOff")
         configure("shutdown")
         configure("ipd")
-        configure("lbeMode")
+        if (!stopLbeFirst) configure("lbeMode")
 
         if (values.has("startupApp")) {
             results.put("startupApp", applyPicoLauncher(
@@ -312,25 +355,7 @@ internal class PicoDeviceSettings(
             ))
         }
 
-        for ((key, target) in written) {
-            results.put(key, try {
-                if (key == "lbeMode" && target == true) {
-                    val stable = awaitStableAvailability(isAvailable = lbeMode::isEnabled, nowElapsed = nowElapsed)
-                    val actual = lbeMode.isEnabled()
-                    if (stable && actual) settingOutcome("applied", true)
-                    else settingOutcome("failed", actual, "READBACK_MISMATCH")
-                } else {
-                    val actual = read(key)
-                    val value = if (actual is PicoShutdownSchedule) actual.toJson() else actual
-                    if (matches(key, actual, target)) settingOutcome("applied", value)
-                    else settingOutcome("failed", value, "READBACK_MISMATCH")
-                }
-            } catch (failure: LinkageError) {
-                settingsFailureOutcome(failure, "READ_FAILED")
-            } catch (failure: Exception) {
-                settingsFailureOutcome(failure, "READ_FAILED")
-            })
-        }
+        for ((key, target) in written) results.put(key, verify(key, target))
         return results
     }
 
@@ -363,7 +388,7 @@ internal class PicoDeviceSettings(
                 else -> throw SettingFailure("UNSUPPORTED")
             }
         }
-        else -> when (awaitCallback { service.pbsGetSwitchSystemFunctionStatus(switches.getValue(key), it, 0) }) {
+        else -> when (readSwitchStatus(switches.getValue(key))) {
             0 -> false
             1 -> true
             2, -2 -> throw SettingFailure("UNSUPPORTED")
@@ -442,8 +467,40 @@ internal class PicoDeviceSettings(
         awaitCallback { service.isMapInEffect(path, it, 0) }
     }
 
+    fun readSafetyZone(): Boolean = read("securityZone") as Boolean
+
+    fun enableSafetyZoneForLbe(isCurrent: () -> Boolean): JSONObject {
+        fun checkCurrent() {
+            if (!isCurrent()) throw StaleConfigurationException()
+        }
+
+        var failureReason = "READ_FAILED"
+        return try {
+            checkCurrent()
+            val enabled = readSafetyZone()
+            checkCurrent()
+            if (enabled) return settingOutcome("applied", true)
+
+            failureReason = "WRITE_FAILED"
+            write("securityZone", true)
+            awaitValue("securityZone", true)
+            failureReason = "READ_FAILED"
+            checkCurrent()
+            val actual = readSafetyZone()
+            checkCurrent()
+            if (actual) settingOutcome("applied", true)
+            else settingOutcome("failed", false, "READBACK_MISMATCH")
+        } catch (failure: StaleConfigurationException) {
+            throw failure
+        } catch (failure: LinkageError) {
+            settingsFailureOutcome(failure, failureReason)
+        } catch (failure: Exception) {
+            settingsFailureOutcome(failure, failureReason)
+        }
+    }
+
     fun readTemporaryPlayBoundary(): Boolean = when (
-        awaitCallback { service.pbsGetSwitchSystemFunctionStatus(SFS_ALLOW_RESET_BOUNDARY, it, 0) }
+        readSwitchStatus(SFS_ALLOW_RESET_BOUNDARY)
     ) {
         0 -> false
         1 -> true
@@ -496,14 +553,6 @@ internal class PicoDeviceSettings(
             Settings.Global.getInt(context.contentResolver, DISABLE_DOZE, 0) == 1)
 
     private fun duration(seconds: Int): Int = if (seconds == -1) Int.MAX_VALUE else seconds
-
-    private fun awaitCallback(register: (IIntCallback) -> Unit): Int {
-        val result = CompletableFuture<Int>()
-        register(object : IIntCallback.Stub() {
-            override fun callback(value: Int) { result.complete(value) }
-        })
-        return result.get(2, TimeUnit.SECONDS)
-    }
 
     private fun checkWrite(code: Int) {
         if (code != 0) throw SettingFailure(if (code == -2) "UNSUPPORTED" else "WRITE_FAILED")

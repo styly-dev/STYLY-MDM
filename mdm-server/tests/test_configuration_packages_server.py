@@ -174,6 +174,7 @@ def test_lbe_map_download_survives_disconnect_and_requires_current_revision(tmp_
 
             settings = {
                 "ipd": {"managed": True, "value": 63.5},
+                "securityZone": {"managed": True, "value": True},
                 "lbeMode": {"managed": True, "value": True},
                 "lbeMap": {"managed": True, "value": reference},
             }
@@ -223,7 +224,7 @@ def test_lbe_map_download_survives_disconnect_and_requires_current_revision(tmp_
                 policy = await _receive_type(ws, "CONFIGURATION_POLICY")
                 old_policy = await _receive_type(legacy_ws, "CONFIGURATION_POLICY")
                 assert policy["settings"] == old_policy["settings"] == {
-                    "ipd": 63.5, "lbeMode": True, "lbeMap": reference,
+                    "ipd": 63.5, "securityZone": True, "lbeMode": True, "lbeMap": reference,
                 }
                 assert "lbe_map_download" not in old_policy and "lbe_map_token" not in old_policy
                 await download(policy, expected=403)
@@ -293,10 +294,95 @@ def test_lbe_map_download_survives_disconnect_and_requires_current_revision(tmp_
                 saved_off = await _deploy(session, base, deployed, settings=off)
                 assert saved_off["settings"]["lbeMap"] == invalid["lbeMap"]
                 disabled = await _receive_type(reconnected, "CONFIGURATION_POLICY")
-                assert disabled["settings"] == {"ipd": 63.5, "lbeMode": False}
+                assert disabled["settings"] == {"ipd": 63.5, "securityZone": True, "lbeMode": False}
                 assert "lbe_map_token" not in disabled
                 assert "lbe_map_token_expires_at" not in server.devices[DEVICE_ID]
                 await download(current, token=current["lbe_map_token"], expected=403)
+
+    asyncio.run(body())
+
+
+def test_legacy_lbe_without_managed_safety_zone_remains_readable_but_blocks_new_delivery(tmp_path):
+    async def body():
+        package_id = str(uuid.uuid4())
+        revision = str(uuid.uuid4())
+        reference = {"sha256": "a" * 64, "name": "Legacy.zip", "size": 64}
+        settings = {
+            "securityZone": {"managed": True, "value": False},
+            "lbeMode": {"managed": True, "value": True},
+            "lbeMap": {"managed": True, "value": reference},
+        }
+        profile = {
+            "name": "Legacy LBE", "settings": settings,
+            "edit_revision": revision, "published_revision": revision, "deployed_at_ms": None,
+        }
+        groups = {
+            "Studio": {"members": [DEVICE_ID], "package_id": package_id},
+            "Gallery": {"members": [OTHER_ID], "package_id": None},
+        }
+        devices = {device_id: {"label": "Offline"} for device_id in (DEVICE_ID, OTHER_ID, OFFLINE_ID)}
+        packages = {"version": configuration_packages.VERSION, "packages": {package_id: profile}}
+        async with _running_server(tmp_path, groups, devices=devices, packages=packages) as (session, base):
+            async with (session.ws_connect(base + "/ws/device", autoping=False) as device,
+                        session.ws_connect(base + "/ws/admin") as admin):
+                await _register(device)
+                delivered = await _receive_type(device, "CONFIGURATION_POLICY")
+                assert delivered["settings"] == {
+                    "securityZone": False, "lbeMode": True, "lbeMap": reference,
+                }, "already committed membership deliveries remain readable for client-side blocking"
+                await _receive_type(admin, "GROUP_LIST")
+
+                editor = await _request(session, "GET", base, _path({"package_id": package_id}))
+                assert editor["settings"] == settings
+                rejected = await _request(session, "POST", base,
+                    _path({"package_id": package_id}) + "/save-and-deploy", {
+                        "expected_revision": revision,
+                        "expected_impact": editor["impact"]["token"],
+                        "settings": settings,
+                    }, status=400)
+                assert rejected["code"] == "lbe_safety_zone_required"
+
+                for group in ("Studio", "Gallery"):
+                    path = _deployment_path(group, package_id)
+                    blocked = await _request(session, "GET", base, path, status=409)
+                    assert blocked["code"] == "lbe_safety_zone_required"
+                blocked_post = await _request(session, "POST", base,
+                    _deployment_path("Gallery", package_id), {}, status=409)
+                assert blocked_post["code"] == "lbe_safety_zone_required"
+                assert await _request(session, "GET", base, _path({"package_id": package_id})) == editor
+
+                # Adding or moving another device into the legacy LBE group is rejected.
+                await admin.send_json({"type": "UPDATE_GROUP_MEMBERS", "name": "Studio",
+                                       "add": {OFFLINE_ID: None}, "remove": []})
+                error = await _receive_type(admin, "ERROR")
+                assert error["operation"] == "UPDATE_GROUP_MEMBERS"
+                assert error["message"] == configuration_packages.LBE_SAFETY_ZONE_REQUIRED_MESSAGE
+                await admin.send_json({"type": "UPDATE_GROUP_MEMBERS", "name": "Studio",
+                                       "add": {OTHER_ID: "Gallery"}, "remove": []})
+                error = await _receive_type(admin, "ERROR")
+                assert error["operation"] == "UPDATE_GROUP_MEMBERS"
+                assert error["message"] == configuration_packages.LBE_SAFETY_ZONE_REQUIRED_MESSAGE
+                assert server._configuration.groups["Studio"].members == (DEVICE_ID,)
+                assert server._configuration.groups["Gallery"].members == (OTHER_ID,)
+
+                # An unchanged member is a no-op; removing the committed member remains allowed.
+                await admin.send_json({"type": "UPDATE_GROUP_MEMBERS", "name": "Studio",
+                                       "add": {DEVICE_ID: "Studio"}, "remove": []})
+                no_op = await _receive_type(admin, "GROUP_MEMBERS_SET")
+                assert no_op["members"] == [DEVICE_ID]
+                await _assert_no_policy(device)
+
+                await admin.send_json({"type": "UPDATE_GROUP_MEMBERS", "name": "Studio",
+                                       "add": {}, "remove": [DEVICE_ID]})
+                await _receive_type(admin, "GROUP_LIST")
+                removed = await _receive_type(admin, "GROUP_MEMBERS_SET")
+                assert removed["members"] == []
+                assert server._configuration.groups["Studio"].members == ()
+                assert await _receive_type(device, "CONFIGURATION_POLICY") == NO_POLICY
+
+                # Releasing the package from the now-empty group is still available.
+                await _assign(session, base, "Studio", None)
+                assert server._configuration.groups["Studio"].package_id is None
 
     asyncio.run(body())
 
@@ -389,6 +475,44 @@ def test_public_configuration_state_preserves_lbe_and_ipd_evidence():
     }
     report["results"]["lbeMode"] = {"status": "failed", "value": True, "reason": "MAP_NOT_LOADED"}
     assert configuration_packages.public_configuration_state(report)["results"]["lbeMode"] == report["results"]["lbeMode"]
+
+
+def test_public_configuration_state_allows_safety_prerequisite_reasons_only_for_failed_matching_keys():
+    reference = {"sha256": "a" * 64, "name": "Studio.zip", "size": 64}
+    report = {
+        "package_id": str(uuid.uuid4()), "revision": str(uuid.uuid4()), "status": "complete",
+        "results": {
+            "lbeMap": {"status": "failed", "value": reference, "reason": "LBE_SAFETY_ZONE_REQUIRED"},
+            "lbeMode": {"status": "failed", "value": True, "reason": "LBE_SAFETY_ZONE_REQUIRED"},
+            "securityZone": {"status": "failed", "value": False, "reason": "LBE_MODE_OFF_REQUIRED"},
+            "brightness": {"status": "failed", "value": 40, "reason": "LBE_MODE_OFF_REQUIRED"},
+        },
+    }
+    assert configuration_packages.public_configuration_state(report)["results"] == {
+        "lbeMap": {"status": "failed", "value": reference, "reason": "LBE_SAFETY_ZONE_REQUIRED"},
+        "lbeMode": {"status": "failed", "value": True, "reason": "LBE_SAFETY_ZONE_REQUIRED"},
+        "securityZone": {"status": "failed", "value": False, "reason": "LBE_MODE_OFF_REQUIRED"},
+        "brightness": {"status": "failed", "value": 40},
+    }
+
+    report["results"] = {
+        "lbeMap": {"status": "applied", "reason": "LBE_SAFETY_ZONE_REQUIRED"},
+        "lbeMode": {"status": "unsupported", "reason": "LBE_SAFETY_ZONE_REQUIRED"},
+        "securityZone": {"status": "failed", "reason": []},
+    }
+    assert configuration_packages.public_configuration_state(report)["results"] == {
+        "securityZone": {"status": "failed"},
+    }
+    report["results"] = {
+        "lbeMap": {"status": "failed", "reason": "LBE_MODE_OFF_REQUIRED"},
+        "lbeMode": {"status": "failed", "reason": "LBE_MODE_OFF_REQUIRED"},
+        "securityZone": {"status": "applied", "reason": "LBE_MODE_OFF_REQUIRED"},
+    }
+    assert configuration_packages.public_configuration_state(report)["results"] == {
+        "lbeMap": {"status": "failed"},
+        "lbeMode": {"status": "failed"},
+        "securityZone": {"status": "applied"},
+    }
 
 
 def test_temporary_play_boundary_report_reasons_are_normalized_only_for_that_key():
@@ -906,6 +1030,7 @@ def test_temporary_play_boundary_requires_managed_lbe_and_an_uploaded_map(tmp_pa
 
             settings = {
                 "brightness": {"managed": True, "value": 30},
+                "securityZone": {"managed": True, "value": True},
                 "lbeMode": {"managed": True, "value": True},
                 "lbeMap": {"managed": True, "value": reference},
                 "temporaryPlayBoundary": {"managed": True, "value": False},
@@ -916,19 +1041,19 @@ def test_temporary_play_boundary_requires_managed_lbe_and_an_uploaded_map(tmp_pa
             )
             assert preview["temporary_play_boundary"] is True
             assert json.loads(server.build_group_list_msg())["deployments"]["Studio"]["keys"] == [
-                "brightness", "lbeMode", "lbeMap", "temporaryPlayBoundary",
+                "brightness", "securityZone", "lbeMode", "lbeMap", "temporaryPlayBoundary",
             ]
             async with session.ws_connect(base + "/ws/device") as ws:
                 await _register(ws)
                 assert (await _receive_type(ws, "CONFIGURATION_POLICY"))["settings"] == {
-                    "brightness": 30, "lbeMode": True, "lbeMap": reference,
+                    "brightness": 30, "securityZone": True, "lbeMode": True, "lbeMap": reference,
                     "temporaryPlayBoundary": False,
                 }
 
                 settings["temporaryPlayBoundary"]["value"] = True
                 package = await _deploy(session, base, package, settings=settings)
                 assert (await _receive_type(ws, "CONFIGURATION_POLICY"))["settings"] == {
-                    "brightness": 30, "lbeMode": True, "lbeMap": reference,
+                    "brightness": 30, "securityZone": True, "lbeMode": True, "lbeMap": reference,
                     "temporaryPlayBoundary": True,
                 }
 

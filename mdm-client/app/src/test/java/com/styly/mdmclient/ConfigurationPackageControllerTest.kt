@@ -530,7 +530,9 @@ class ConfigurationPackageControllerTest {
     @Test
     fun `managed LBE On without a valid ZIP fails without enabling the mode`() {
         val packages = PackageHarness()
-        val policy = scalarPackagePayload().apply { getJSONObject("settings").put("lbeMode", true) }
+        val policy = scalarPackagePayload().apply {
+            getJSONObject("settings").put("securityZone", true).put("lbeMode", true)
+        }
 
         packages.receiveAndRunWorkers(policy)
 
@@ -539,6 +541,82 @@ class ConfigurationPackageControllerTest {
         assertEquals("MAP_REQUIRED", results.getJSONObject("lbeMode").getString("reason"))
         assertEquals(0, packages.mapImportCount)
         assertEquals(false, packages.scalarWrites.currentValues["lbeMode"] ?: false)
+    }
+
+    @Test
+    fun `managed LBE map enables safety zone once before import and verifies it after import`() {
+        val packages = PackageHarness()
+        packages.receiveAndRunWorkers(mapPackagePayload())
+
+        val results = checkNotNull(packages.attempt()).results
+        assertEquals("applied", results.getJSONObject("securityZone").getString("status"))
+        assertEquals(true, results.getJSONObject("securityZone").getBoolean("value"))
+        assertEquals("applied", results.getJSONObject("lbeMap").getString("status"))
+        assertEquals(1, packages.mapDownloadCount)
+        assertEquals(1, packages.safetyEnableCount)
+        assertEquals(1, packages.safetyWriteCount)
+        assertEquals(1, packages.safetyReadCount)
+        assertTrue(packages.lbeEvents.indexOf("acquire-map") < packages.lbeEvents.indexOf("enable-safety"))
+        assertTrue(packages.lbeEvents.indexOf("enable-safety") < packages.lbeEvents.indexOf("active-map"))
+        assertTrue(packages.lbeEvents.indexOf("import-map") < packages.lbeEvents.indexOf("read-safety"))
+        assertFalse(packages.scalarWrites.calls.any { "securityZone" in it })
+    }
+
+    @Test
+    fun `safety zone readback after import gates LBE while unrelated settings still apply`() {
+        val packages = PackageHarness()
+        packages.turnSafetyZoneOffOnImport = true
+        packages.receiveAndRunWorkers(mapPackagePayload())
+
+        val results = checkNotNull(packages.attempt()).results
+        assertEquals(1, packages.mapImportCount)
+        assertEquals(1, packages.safetyReadCount)
+        assertEquals("failed", results.getJSONObject("securityZone").getString("status"))
+        assertEquals("READBACK_MISMATCH", results.getJSONObject("securityZone").getString("reason"))
+        assertEquals("LBE_SAFETY_ZONE_REQUIRED", results.getJSONObject("lbeMap").getString("reason"))
+        assertEquals("LBE_SAFETY_ZONE_REQUIRED", results.getJSONObject("lbeMode").getString("reason"))
+        assertTrue(packages.lbeEvents.indexOf("import-map") < packages.lbeEvents.indexOf("read-safety"))
+        assertFalse("lbeMode" in packages.scalarWrites.currentValues)
+        assertEquals("applied", results.getJSONObject("brightness").getString("status"))
+    }
+
+    @Test
+    fun `failed safety zone setup blocks map work and preserves unrelated settings`() {
+        val packages = PackageHarness()
+        packages.safetySetupResult = settingOutcome("failed", false, "WRITE_FAILED")
+        packages.receiveAndRunWorkers(mapPackagePayload())
+
+        val results = checkNotNull(packages.attempt()).results
+        assertEquals(1, packages.safetyEnableCount)
+        assertEquals(0, packages.mapImportCount)
+        assertEquals(-1, packages.lbeEvents.indexOf("active-map"))
+        assertEquals("LBE_SAFETY_ZONE_REQUIRED", results.getJSONObject("lbeMap").getString("reason"))
+        assertEquals("LBE_SAFETY_ZONE_REQUIRED", results.getJSONObject("lbeMode").getString("reason"))
+        assertEquals("WRITE_FAILED", results.getJSONObject("securityZone").getString("reason"))
+        assertEquals("applied", results.getJSONObject("brightness").getString("status"))
+        assertFalse("lbeMode" in packages.scalarWrites.currentValues)
+    }
+
+    @Test
+    fun `legacy LBE On without explicit safety zone is rejected without writing safety Off`() {
+        for (requestedSafetyZone in listOf<Boolean?>(null, false)) {
+            val packages = PackageHarness()
+            val policy = mapPackagePayload()
+            val settings = policy.getJSONObject("settings")
+            if (requestedSafetyZone == null) settings.remove("securityZone")
+            else settings.put("securityZone", requestedSafetyZone)
+
+            packages.receiveAndRunWorkers(policy)
+
+            val results = checkNotNull(packages.attempt()).results
+            assertEquals(0, packages.safetyEnableCount)
+            assertEquals(0, packages.mapImportCount)
+            assertEquals("LBE_SAFETY_ZONE_REQUIRED", results.getJSONObject("lbeMap").getString("reason"))
+            assertEquals("LBE_SAFETY_ZONE_REQUIRED", results.getJSONObject("lbeMode").getString("reason"))
+            assertEquals("applied", results.getJSONObject("brightness").getString("status"))
+            assertFalse(packages.scalarWrites.calls.any { "securityZone" in it })
+            assertFalse("lbeMode" in packages.scalarWrites.currentValues)
+        }
     }
 
     @Test
@@ -2518,6 +2596,13 @@ class ConfigurationPackageControllerTest {
         var cachedMapPath: String? = null
         var activeMapPath: String? = null
         var importChangesActiveMap = true
+        var safetyZoneEnabled = false
+        var turnSafetyZoneOffOnImport = false
+        var safetySetupResult: JSONObject? = null
+        var safetyEnableCount = 0
+        var safetyWriteCount = 0
+        var safetyReadCount = 0
+        val lbeEvents = mutableListOf<String>()
         val mapQueries = mutableListOf<String>()
         var mapComparisonCode: Int? = null
         var onMapQuery: (() -> Unit)? = null
@@ -2594,6 +2679,7 @@ class ConfigurationPackageControllerTest {
                 onApplied = { bootReapply, isCurrent -> appliedNotices += AppliedNotice(bootReapply, isCurrent) },
                 lbeMapWorker = deferredMapWorker ?: worker,
                 acquireLbeMap = { descriptor, transfer, _, isCurrent ->
+                    lbeEvents += "acquire-map"
                     val path = File("/tmp/${descriptor.sha256}.zip")
                     if (path.absolutePath == cachedMapPath) {
                         LbeMapAcquisition(path, verifiedCacheHit = true)
@@ -2608,15 +2694,40 @@ class ConfigurationPackageControllerTest {
                 },
                 importLbeMap = { path ->
                     mapImportCount++
+                    lbeEvents += "import-map"
                     if (mapImportResult == LbeMapImportResult.ACCEPTED && importChangesActiveMap) activeMapPath = path
+                    if (turnSafetyZoneOffOnImport) safetyZoneEnabled = false
                     mapImportResult
                 },
                 activeLbeMap = { path ->
+                    lbeEvents += "active-map"
                     inspectActiveLbeMap({ scalarWrites.currentValues["lbeMode"] == true }) {
                         mapQueries += path
                         onMapQuery?.invoke()
                         mapComparisonCode ?: if (activeMapPath == path) 0 else 1
                     }
+                },
+                enableLbeSafetyZone = { isCurrent ->
+                    safetyEnableCount++
+                    lbeEvents += "enable-safety"
+                    check(isCurrent())
+                    val requested = safetySetupResult
+                    if (requested != null) {
+                        if (requested.optString("status") == "applied" && requested.opt("value") == true && !safetyZoneEnabled) {
+                            safetyWriteCount++
+                            safetyZoneEnabled = true
+                        }
+                        JSONObject(requested.toString())
+                    } else {
+                        if (!safetyZoneEnabled) safetyWriteCount++
+                        safetyZoneEnabled = true
+                        settingOutcome("applied", true)
+                    }
+                },
+                readLbeSafetyZone = {
+                    safetyReadCount++
+                    lbeEvents += "read-safety"
+                    safetyZoneEnabled
                 },
                 cancelLbeMapTransfer = { keepVersion -> cancelledLbeMapVersions += keepVersion },
                 applyTemporaryBoundary = { version, target, path, write, current, pending ->
@@ -2773,7 +2884,7 @@ class ConfigurationPackageControllerTest {
             .put("settings", JSONObject().put("brightness", 60))
 
         private fun mapPackagePayload() = scalarPackagePayload()
-            .put("settings", JSONObject().put("brightness", 60).put("lbeMode", true).put("lbeMap", mapDescriptor()))
+            .put("settings", JSONObject().put("brightness", 60).put("securityZone", true).put("lbeMode", true).put("lbeMap", mapDescriptor()))
             .put("lbe_map_download", "/api/lbe-maps/${"a".repeat(64)}/download?device_id=$DEVICE_ID&revision=$REVISION")
             .put("lbe_map_token", "test-token")
 

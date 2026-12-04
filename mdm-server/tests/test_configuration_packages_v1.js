@@ -33,19 +33,46 @@ const lbeSections = [
   { ...sections[0], items: [...sections[0].items,
     { id: 'ipd', label: 'IPD', kind: 'range', min: 62, max: 72, step: 0.5, unit: 'mm', default: 63 }],
   },
+  { id: 'safety', title: 'Safety & sensors', description: 'Safety boundaries', items: [
+    { id: 'securityZone', label: 'Safety zone', kind: 'bool', default: false },
+  ] },
   { id: 'lbe', title: 'LBE', description: 'Location-based experience', items: [
     { id: 'lbeMode', label: 'LBE mode', kind: 'bool', default: false },
     { id: 'lbeMap', label: 'LBE map', kind: 'lbe-map', default: null },
   ] },
 ];
 const boundarySections = [
-  ...lbeSections,
+  ...lbeSections.filter(section => section.id !== 'safety'),
   { id: 'safety', title: 'Safety & sensors', description: 'Safety boundaries', items: [
+    { id: 'securityZone', label: 'Safety zone', kind: 'bool', default: false },
     { id: 'temporaryPlayBoundary', label: 'Temporary play boundary', kind: 'bool', default: false,
       description: 'Requires LBE mode On and a managed, uploaded map ZIP.' },
   ] },
+  lbeSections.find(section => section.id === 'lbe'),
 ];
 const mapReference = { sha256: 'a'.repeat(64), name: 'Venue.zip', size: 1024 };
+test('managed LBE On requires explicit Safety zone Manage and On without changing retained values', () => {
+  const legacy = loadDraft(lbeSections, {
+    securityZone: { managed: false, value: false },
+    lbeMode: { managed: true, value: true },
+    lbeMap: { managed: true, value: mapReference },
+  });
+  const draft = structuredClone(legacy);
+  assert.throws(() => buildPayload(lbeSections, draft, legacy), /Select Manage and On for Safety zone/);
+  assert.deepEqual(draft.lbeMap, legacy.lbeMap, 'the selected map remains in the draft while blocked');
+
+  draft.securityZone = { managed: true, value: true };
+  assert.deepEqual(buildPayload(lbeSections, draft, legacy).securityZone,
+    { managed: true, value: true });
+  draft.securityZone.value = false;
+  assert.throws(() => buildPayload(lbeSections, draft, legacy), /Select Manage and On for Safety zone/);
+
+  draft.lbeMode.value = false;
+  assert.deepEqual(buildPayload(lbeSections, draft, legacy).securityZone,
+    { managed: true, value: false }, 'Safety zone Off remains selectable when LBE is Off');
+  assert.deepEqual(buildPayload(lbeSections, draft, legacy).lbeMap,
+    { managed: false, value: mapReference }, 'LBE Off retains the selected ZIP without managing it');
+});
 test('metadata defaults are visible in the draft and unmanaged', () => {
   const saved = loadDraft(sections, {});
   const draft = structuredClone(saved);
@@ -165,6 +192,7 @@ test('IPD renders as a slider and updates the displayed millimeters before savin
 
 test('LBE mode alone manages its map and retains the selected ZIP while Off or unmanaged', () => {
   const saved = loadDraft(lbeSections, {
+    securityZone: { managed: true, value: true },
     lbeMode: { managed: true, value: true }, lbeMap: { managed: true, value: mapReference },
   });
   const draft = structuredClone(saved);
@@ -194,6 +222,7 @@ test('LBE mode alone manages its map and retains the selected ZIP while Off or u
 
 test('managed temporary play boundary requires LBE On and its managed uploaded map', () => {
   const saved = loadDraft(boundarySections, {
+    securityZone: { managed: true, value: true },
     lbeMode: { managed: true, value: true },
     lbeMap: { managed: true, value: mapReference },
     temporaryPlayBoundary: { managed: true, value: false },
@@ -221,6 +250,7 @@ test('managed temporary play boundary requires LBE On and its managed uploaded m
 
 test('package editor explains boundary prerequisites and restart behavior for managed Off', async () => {
   let latest = profile({ itemSections: boundarySections, settings: {
+    securityZone: { managed: true, value: true },
     lbeMode: { managed: true, value: true },
     lbeMap: { managed: true, value: mapReference },
     temporaryPlayBoundary: { managed: true, value: false },
@@ -251,6 +281,7 @@ test('package editor explains boundary prerequisites and restart behavior for ma
 
 test('temporary boundary controls unlock with prerequisites and can still be released if they become invalid', async () => {
   const latest = profile({ itemSections: boundarySections, settings: {
+    securityZone: { managed: true, value: true },
     lbeMode: { managed: true, value: true },
     lbeMap: { managed: true, value: null },
     temporaryPlayBoundary: { managed: false, value: false },
@@ -1358,8 +1389,12 @@ function profile({
   impact = { groups: 2, devices: 5, token: 'impact1' },
   itemSections = sections,
 } = {}) {
+  const profileSettings = settings.lbeMode?.managed === true && settings.lbeMode.value === true &&
+    !Object.hasOwn(settings, 'securityZone')
+    ? { securityZone: { managed: true, value: true }, ...settings }
+    : settings;
   return { package_id: id, name, edit_revision: editRevision, published_revision: publishedRevision,
-    settings, sections: itemSections, impact };
+    settings: profileSettings, sections: itemSections, impact };
 }
 
 function createHarness(respond, { devices = [], groups = { 'The Lab': ['headset'] }, confirm = () => true,
@@ -1391,6 +1426,7 @@ function createHarness(respond, { devices = [], groups = { 'The Lab': ['headset'
   const footerStatus = createElement();
   const mapFileInput = createElement({ clicked: false, click() { this.clicked = true; } });
   const lbeManageControl = createElement({ focused: false, focus() { this.focused = true; } });
+  const lbeModeRadios = [];
   const mapSelect = createElement({ dataset: { setting: 'lbeMap' }, type: 'select-one',
     matches: selector => selector === ':disabled' ? false : false,
     closest(selector) { return selector === '[data-setting="lbeMap"]' ? this :
@@ -1427,7 +1463,8 @@ function createHarness(respond, { devices = [], groups = { 'The Lab': ['headset'
         selector === '[data-manage="temporaryPlayBoundary"]' ? boundaryManageControl :
         selector === '[data-setting="lbeMap"]' && hasMapFieldset ? mapSelect :
           packagePanel.innerHTML.includes('settings-editor') ? editorControls[selector] : null,
-    querySelectorAll: selector => selector === '[data-field="password"]' ? passwordInputs : [],
+    querySelectorAll: selector => selector === '[data-field="password"]' ? passwordInputs :
+      selector === '[data-setting="lbeMode"]' ? lbeModeRadios : [],
   });
   Object.defineProperty(packagePanel, 'innerHTML', {
     get() {
@@ -1443,6 +1480,11 @@ function createHarness(respond, { devices = [], groups = { 'The Lab': ['headset'
       if (mapMarkup) mapFieldset.innerHTML = mapMarkup[1];
       const boundaryManageMarkup = html.match(/<input type="checkbox" data-manage="temporaryPlayBoundary"[^>]*>/)?.[0] || '';
       boundaryManageControl.disabled = /\sdisabled(?:\s|>)/.test(boundaryManageMarkup);
+      lbeModeRadios.splice(0, lbeModeRadios.length,
+        ...[...html.matchAll(/<input type="radio"[^>]*data-setting="lbeMode"[^>]*>/g)].map(([markup]) => ({
+          value: markup.match(/value="([^"]+)"/)?.[1],
+          disabled: /\sdisabled(?:\s|>)/.test(markup),
+        })));
       const boundaryFieldsetMarkup = html.match(/<fieldset class="settings-value" aria-label="Temporary play boundary"([^>]*)>/)?.[0] || '';
       boundaryFieldset.disabled = /\sdisabled(?:\s|>)/.test(boundaryFieldsetMarkup);
       boundaryRadios.splice(0, boundaryRadios.length,
@@ -1555,7 +1597,7 @@ function createHarness(respond, { devices = [], groups = { 'The Lab': ['headset'
     groupClick, groupButtons, select, broadcast, create, createControls, requests, confirmations,
     passwordInputs: () => passwordInputs,
     mapFileInput, lbeManageControl, openLbe, changeMap, uploadMap, mapSelect,
-    boundaryManageControl, boundaryFieldset, boundaryRadios,
+    boundaryManageControl, boundaryFieldset, boundaryRadios, lbeModeRadios,
     packageRenderCount: () => packageRenderCount,
     valueField, moveButtons, wifiLimitWarning, wifiHiddenWarning, addNetworkButton, footerStatus,
     opened: () => opened,
@@ -1608,7 +1650,7 @@ test('LBE editor uploads a ZIP, keeps the manage control usable, and confirms th
   fixture.openLbe();
   await new Promise(resolve => setImmediate(resolve));
   assert.match(fixture.packagePanel.innerHTML, /LBE On required/);
-  assert.match(fixture.packagePanel.innerHTML, /<strong>LBE mode<\/strong>[\s\S]*?<small>Turning LBE off requires a headset restart\.<\/small>/);
+  assert.match(fixture.packagePanel.innerHTML, /<strong>LBE mode<\/strong>[\s\S]*?<small>Safety zone must be managed On before deploying LBE mode On\.<\/small>/);
 
   assert.doesNotMatch(fixture.packagePanel.innerHTML, /data-manage="lbeMap"/,
     'the map does not have a separate Manage checkbox');
@@ -1619,6 +1661,14 @@ test('LBE editor uploads a ZIP, keeps the manage control usable, and confirms th
   assert.match(fixture.packagePanel.innerHTML, /settings-map-summary" data-setting="lbeMap"/);
   assert.doesNotMatch(fixture.packagePanel.innerHTML, /<select[^>]*data-setting="lbeMap"|data-map-choose/,
     'the map selector and upload action appear only when LBE mode is On');
+  assert.equal(fixture.lbeModeRadios.find(radio => radio.value === 'true').disabled, true,
+    'LBE On stays disabled until Safety zone is explicitly managed On');
+  fixture.edit({ dataset: { manage: 'securityZone' }, checked: true, type: 'checkbox' });
+  assert.equal(fixture.lbeModeRadios.find(radio => radio.value === 'true').disabled, true,
+    'Safety zone must also be set On, not only managed');
+  fixture.edit({ dataset: { setting: 'securityZone' }, type: 'radio', value: 'true' });
+  assert.equal(fixture.lbeModeRadios.find(radio => radio.value === 'true').disabled, false,
+    'selecting Safety zone On enables LBE On without rebuilding the editor');
   fixture.edit({ dataset: { setting: 'lbeMode' }, type: 'radio', value: 'true' });
   assert.equal(fixture.editorButtons.deploy.disabled, true, 'managed On requires a selected ZIP');
   assert.doesNotMatch(fixture.packagePanel.innerHTML, /data-map-choose disabled/,
@@ -2087,6 +2137,45 @@ test('group cards use the committed assignment and count only reports for its de
   assert.deepEqual(summary('The Lab'), { name: 'Renamed', count: { text: 'Applied 0/4', state: 'pending' } });
   fixture.broadcast();
   assert.equal(summary('The Lab'), null);
+});
+
+test('reported LBE prerequisite failures explain both package and headset checks', () => {
+  const report = {
+    ...d1,
+    status: 'complete',
+    results: {
+      lbeMap: { status: 'failed', reason: 'LBE_SAFETY_ZONE_REQUIRED' },
+      lbeMode: { status: 'failed', reason: 'LBE_SAFETY_ZONE_REQUIRED' },
+      securityZone: { status: 'failed', reason: 'LBE_MODE_OFF_REQUIRED' },
+    },
+  };
+  const device = { ...online, configuration_state: report };
+  const deployment = { ...d1, keys: ['lbeMap', 'lbeMode', 'securityZone'] };
+  const fixture = createHarness(() => assert.fail('unexpected fetch'), { devices: [device] });
+  fixture.broadcast({ assignments: { 'The Lab': 'pkg' }, deployments: { 'The Lab': deployment } });
+  fixture.controller.renderGroup('The Lab');
+  const results = fixture.groupControls['[data-settings-results]'];
+  assert.match(results.innerHTML,
+    /Safety zone On was not confirmed\. Check that the package manages it On and the headset reports it On, then retry\./);
+  assert.match(results.innerHTML,
+    /PICO could not confirm LBE mode Off\. Keep Safety zone On, deploy LBE Off, then retry\./);
+});
+
+test('group deployment preview shows the server prerequisite error without confirming or posting', async () => {
+  const path = '/api/group-package/deploy?' +
+    new URLSearchParams({ name: 'The Lab', package_id: 'pkg' });
+  const message = 'Set Safety zone to Manage and On before deploying LBE mode On.';
+  const fixture = createHarness(({ url, method }) => {
+    if (url === path && method === 'GET') return response({ error: message,
+      code: 'lbe_safety_zone_required' }, 409);
+    assert.fail(`Unexpected request: ${method} ${url}`);
+  });
+  fixture.broadcast({ packages: [pkg], assignments: { 'The Lab': 'pkg' }, deployments: { 'The Lab': d1 } });
+  fixture.controller.renderGroup('The Lab');
+  await fixture.groupClick('deploy');
+  assert.equal(fixture.confirmations.length, 0);
+  assert.equal(fixture.requests.some(request => request.url === path && request.method === 'POST'), false);
+  assert.equal(fixture.groupControls['[data-assignment-feedback]'].textContent, message);
 });
 
 test('an authoritative WS catalog clears a previous package-list failure', async () => {

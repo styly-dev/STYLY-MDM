@@ -6,11 +6,15 @@ import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_BOUNDARY_CONFIR
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_NAVGATION_SWITCH
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_SYSTEM_UPDATE_APP
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_SYSTEM_UPDATE_OTA
+import com.pvr.tobservice.enums.PBS_SwitchEnum.S_OFF
+import com.pvr.tobservice.enums.PBS_SwitchEnum.S_ON
+import com.pvr.tobservice.interfaces.IIntCallback
 import com.pvr.tobservice.interfaces.IToBServiceProxy
 import org.json.JSONObject
 import java.lang.reflect.Proxy
 import java.util.function.Consumer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -71,6 +75,114 @@ class PicoDeviceSettingsTest {
         val disabled = settings.apply(JSONObject().put("lbeMode", false), overwrite = false)
         assertEquals(false, disabled.getJSONObject("lbeMode").getBoolean("value"))
         assertEquals(listOf(true, false), switchCalls)
+    }
+
+    @Test
+    fun `turning safety zone off stops LBE first`() {
+        var lbeEnabled = true
+        var safetyZoneEnabled = true
+        val events = mutableListOf<String>()
+        val sdk = IToBServiceProxy::class.java
+        val service = Proxy.newProxyInstance(sdk.classLoader, arrayOf(sdk)) { _, method, args ->
+            when (method.name) {
+                "pbsGetSwitchSystemFunctionStatus" -> {
+                    (args[1] as IIntCallback).callback(if (safetyZoneEnabled) 1 else 0)
+                    null
+                }
+                "pbsSwitchSystemFunction" -> {
+                    val target = args[1]
+                    events += if (target == S_OFF) "safety-off" else "safety-on"
+                    safetyZoneEnabled = target == S_ON
+                    null
+                }
+                else -> error("Unexpected TobService call: ${method.name}")
+            }
+        } as IToBServiceProxy
+        val lbe = PicoLbeMode(
+            readStatus = { if (lbeEnabled) "1" else "0" },
+            setEnabled = { target ->
+                events += if (target) "lbe-on" else "lbe-off"
+                lbeEnabled = target
+                true
+            },
+        )
+        var elapsed = 0L
+        val settings = PicoDeviceSettings(
+            ContextWrapper(null), service, lbe,
+            readSwitchStatus = { if (safetyZoneEnabled) 1 else 0 },
+            nowElapsed = { elapsed += 200L; elapsed },
+        )
+
+        val applied = settings.apply(JSONObject().put("lbeMode", false).put("securityZone", false), overwrite = false)
+
+        assertEquals(applied.toString(), "applied", applied.getJSONObject("lbeMode").getString("status"))
+        assertEquals(applied.toString(), "applied", applied.getJSONObject("securityZone").getString("status"))
+        assertFalse(lbeEnabled)
+        assertFalse(safetyZoneEnabled)
+        assertTrue(events.indexOf("lbe-off") < events.indexOf("safety-off"))
+    }
+
+    @Test
+    fun `failed LBE stop blocks safety zone off`() {
+        var lbeEnabled = true
+        val service = Proxy.newProxyInstance(
+            IToBServiceProxy::class.java.classLoader,
+            arrayOf(IToBServiceProxy::class.java),
+        ) { _, method, _ -> error("Unexpected TobService call: ${method.name}") } as IToBServiceProxy
+        val lbe = PicoLbeMode(
+            readStatus = { if (lbeEnabled) "1" else "0" },
+            setEnabled = { target ->
+                if (!target) false else true
+            },
+        )
+        val settings = PicoDeviceSettings(ContextWrapper(null), service, lbe)
+
+        val applied = settings.apply(JSONObject().put("lbeMode", false).put("securityZone", false), overwrite = false)
+
+        assertEquals("failed", applied.getJSONObject("lbeMode").getString("status"))
+        assertEquals("WRITE_FAILED", applied.getJSONObject("lbeMode").getString("reason"))
+        assertEquals("failed", applied.getJSONObject("securityZone").getString("status"))
+        assertEquals("LBE_MODE_OFF_REQUIRED", applied.getJSONObject("securityZone").getString("reason"))
+        assertTrue(lbeEnabled)
+    }
+
+    @Test
+    fun `enabling safety zone is idempotent and stops before a stale request writes`() {
+        var safetyZoneEnabled = false
+        var writes = 0
+        val sdk = IToBServiceProxy::class.java
+        val service = Proxy.newProxyInstance(sdk.classLoader, arrayOf(sdk)) { _, method, args ->
+            when (method.name) {
+                "pbsGetSwitchSystemFunctionStatus" -> {
+                    (args[1] as IIntCallback).callback(if (safetyZoneEnabled) 1 else 0)
+                    null
+                }
+                "pbsSwitchSystemFunction" -> {
+                    writes++
+                    safetyZoneEnabled = args[1] == S_ON
+                    null
+                }
+                else -> error("Unexpected TobService call: ${method.name}")
+            }
+        } as IToBServiceProxy
+        var elapsed = 0L
+        val settings = PicoDeviceSettings(
+            ContextWrapper(null), service,
+            readSwitchStatus = { if (safetyZoneEnabled) 1 else 0 },
+            nowElapsed = { elapsed += 200L; elapsed },
+        )
+
+        val first = settings.enableSafetyZoneForLbe { true }
+        val repeated = settings.enableSafetyZoneForLbe { true }
+
+        assertEquals(first.toString(), "applied", first.getString("status"))
+        assertEquals("applied", repeated.getString("status"))
+        assertEquals(true, safetyZoneEnabled)
+        assertEquals(1, writes)
+        assertThrows(StaleConfigurationException::class.java) {
+            settings.enableSafetyZoneForLbe { false }
+        }
+        assertEquals(1, writes)
     }
 
     @Test

@@ -1806,7 +1806,9 @@ def _package_impact(package_id: str, profile: dict) -> tuple[dict, list[str]]:
 def _updated_package(profile: dict, body: dict) -> dict:
     configuration_packages.check_expected_revision(body, profile["edit_revision"])
     name = configuration_packages.validate_name(body.get("name", profile["name"]))
-    settings = configuration_packages.validate_settings(body.get("settings"))
+    settings = configuration_packages.validate_settings(
+        body.get("settings"), require_lbe_safety_zone=True,
+    )
     reference = configuration_packages.managed_settings(settings).get("lbeMap")
     if reference is not None and _lbe_map_store().path_for(reference) is None:
         raise PackageError("The selected LBE map is unavailable. Upload or select it again.", 409, "map_unavailable")
@@ -1938,9 +1940,19 @@ async def group_package_deploy_handler(request: web.Request) -> web.Response:
         _require_packages()
         profile = _find_package(package_id) if package_id is not None else None
         package_name = profile["name"] if profile is not None else "No managed settings"
+        lbe_safety_zone_conflict = bool(
+            profile is not None
+            and configuration_packages.lbe_safety_zone_conflict(profile["settings"])
+        )
         published_revision = profile["published_revision"] if profile is not None else None
         if profile is not None and published_revision is None:
             raise PackageError("Edit this package and select Save & deploy to deploy it first.", 409)
+        if lbe_safety_zone_conflict:
+            raise PackageError(
+                configuration_packages.LBE_SAFETY_ZONE_REQUIRED_MESSAGE,
+                409,
+                "lbe_safety_zone_required",
+            )
         use_current = published_revision is not None and group.package_id != package_id
         if profile is None or use_current:
             devices = sorted(group.members)
@@ -3268,6 +3280,16 @@ async def handle_update_group_members(admin_ws: web.WebSocketResponse, data: dic
         if data["expected_deployments"] != current_deployments:
             await reject("Group deployment changed. Review the current package before saving members.", refresh=True)
             return
+
+    adding_to_target = any(
+        expected_owner != name and device_id not in target.members
+        for device_id, expected_owner in additions.items()
+    )
+    target_profile = _published_group_profile(target)
+    if (adding_to_target and target_profile is not None
+            and configuration_packages.lbe_safety_zone_conflict(target_profile["settings"])):
+        await reject(configuration_packages.LBE_SAFETY_ZONE_REQUIRED_MESSAGE)
+        return
 
     groups = _configuration.groups.copy()
     changed: set[str] = set()

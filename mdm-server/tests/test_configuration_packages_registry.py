@@ -27,6 +27,48 @@ def test_startup_app_package_name_accepts_pico_default_and_valid_android_ids():
             })
 
 
+def test_managed_lbe_requires_safety_zone_on_only_for_new_publication():
+    reference = {"sha256": "a" * 64, "name": "Venue.zip", "size": 64}
+    unsafe = {
+        "lbeMode": {"managed": True, "value": True},
+        "lbeMap": {"managed": True, "value": reference},
+    }
+    safe = {"securityZone": {"managed": True, "value": True}, **unsafe}
+    assert configuration_packages.validate_settings(safe, require_lbe_safety_zone=True) == safe
+
+    off = {
+        "securityZone": {"managed": False, "value": False},
+        "lbeMode": {"managed": True, "value": False},
+        "lbeMap": {"managed": False, "value": reference},
+    }
+    assert configuration_packages.validate_settings(off, require_lbe_safety_zone=True) == off
+
+    for settings in (
+        {"securityZone": {"managed": True, "value": False}, **unsafe},
+        unsafe,
+    ):
+        assert configuration_packages.validate_settings(settings) == settings
+        with pytest.raises(configuration_packages.PackageError, match="Safety zone") as error:
+            configuration_packages.validate_settings(settings, require_lbe_safety_zone=True)
+        assert error.value.code == "lbe_safety_zone_required"
+
+        revision = str(uuid.uuid4())
+        package_id = str(uuid.uuid4())
+        saved = {
+            "name": "Legacy LBE",
+            "settings": settings,
+            "edit_revision": revision,
+            "published_revision": revision,
+            "deployed_at_ms": None,
+        }
+        packages = configuration_packages.load_packages({
+            "version": configuration_packages.VERSION,
+            "packages": {package_id: saved},
+        })
+        assert packages[package_id] == saved
+        assert configuration_packages.published_settings(saved)["lbeMode"] is True
+
+
 class _AdminSocket:
     def __init__(self):
         self.messages = []

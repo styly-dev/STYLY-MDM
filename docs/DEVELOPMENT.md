@@ -285,13 +285,20 @@ package. A change of value, an intervening assignment with no accepted IPD, or a
 release requires a new SDK request.
 
 **LBE** groups the mode and venue map. With **Manage** enabled, choose **On**
-or **Off**. **On** requires a PICO map ZIP. Upload one or choose a previously
-uploaded map. **Off** preserves the package's map selection and any ZIP
+or **Off**. **On** requires **Safety zone** set to **Manage / On** and a PICO
+map ZIP. Upload one or choose a previously uploaded map. **Off** preserves the
+package's map selection and any ZIP
 already on the headset. PICO can open map setup when LBE is re-enabled
 without importing a ZIP, even when an earlier ZIP remains on the headset. Deploy map changes
 before a session and confirm that the headset can locate itself at the venue.
 If the console shows that the selected ZIP is missing from the map library,
 upload it again or select an available ZIP before deploying.
+
+Packages saved before the Safety zone requirement can still be opened and
+edited. Set **Safety zone** to **Manage / On** and deploy the package before
+assigning it or moving headsets into a group that uses it. Clearing an
+assignment leaves the headset's current settings in place. Update the client
+on the target headsets before relying on this order in a single deployment.
 
 The server accepts standard LBE ZIPs up to 512 MiB and stores them by SHA-256
 under `lbe-maps/` in the MDM data directory. The server deduplicates matching
@@ -321,14 +328,16 @@ and verifies the completed bytes. Push job state, destination extraction and
 sync deletion belong to Push Files. The map cache and import belong to LBE.
 The 60-second no-progress timeout applies to the byte transfer, not to explicit
 queue waits. A superseding assignment cancels the old map's HTTP request or
-retry wait. Download and import precede the other settings in the same
-deployment, so Wi-Fi can wait for a large map. If the SDK binding changes during
+retry wait. The LBE map operation, including its Safety zone prerequisite,
+precedes the remaining settings, so Wi-Fi can wait for a large map. If the SDK binding changes during
 the transfer or import, the client resumes the current assignment when the SDK
 is ready.
 
-The client verifies the complete ZIP before importing it through TobService
-from `/sdcard/maps/styly-mdm/`. After import acceptance it applies and reads
-back LBE On using the current SDK connection, then compares the active map to
+After verifying the downloaded ZIP, the client applies and reads back Safety
+zone On before checking or importing the map. A matching Safety zone value
+requires no write. The client imports through TobService from
+`/sdcard/maps/styly-mdm/` and checks Safety zone again before ensuring LBE On.
+It then compares the active map to
 that exact local ZIP with `isMapInEffect` (0 for the active ZIP and 1 for
 another map on PUI 5.15.7). When the boundary is unmanaged, a previously
 applied map can be reused if the cached ZIP matches the active map. An
@@ -340,6 +349,12 @@ or PICO identifies a different map. It tries an unavailable SDK read up to
 three times. If the read still fails or PICO returns an unrecognized code,
 the map and boundary are left in place. To initialize a headset whose active
 map cannot be identified, deploy the map with LBE On first, then add the boundary.
+
+Both LBE results report `LBE_SAFETY_ZONE_REQUIRED` when the package lacks
+managed Safety zone On or the client cannot verify it. Other settings in the
+package continue to apply. If the package requests LBE Off and Safety zone Off,
+the client verifies LBE Off first. If it cannot, the Safety zone result reports
+`LBE_MODE_OFF_REQUIRED`.
 
 An invalid map descriptor reports `INVALID_VALUE`. If the import succeeds but
 the required LBE On step fails, the map reports `MAP_MODE_NOT_APPLIED` and the
