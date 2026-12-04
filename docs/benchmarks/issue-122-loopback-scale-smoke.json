@@ -1,0 +1,3127 @@
+{
+  "server_revision": "aa005506fe3a541f0ea4e866b52b03f8e8c13587",
+  "measurement_date": "2026-12-04",
+  "purpose": "loopback_harness_capacity_smoke",
+  "runs": {
+    "apk": {
+      "total_distribution_s": 0.48851387499598786,
+      "verified_devices": 110,
+      "successful_devices": 110,
+      "artifact_body_bytes_received": 115358100,
+      "aggregate_useful_mbps": 1889.1271000390307,
+      "admin_ws_ping_ms": [
+        0.4700829740613699,
+        53.75529103912413,
+        6.2601250247098505,
+        8.162249985616654,
+        2.2472910350188613
+      ],
+      "devices": {
+        "2ca2bf70-7ef3-4408-b5e7-8fc9df4847fb": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.0024429589975625277,
+          "download_s": 0.006265459000132978,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.010265666991472244,
+          "server_completion_s": 0.019395041977986693
+        },
+        "842e6d63-6fb1-4707-b8d6-45cc5a4c594b": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.0025625419802963734,
+          "download_s": 0.00975291698705405,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.01680558396037668,
+          "server_completion_s": 0.020082667004317045
+        },
+        "d5b5bcf8-bc2a-45b7-948e-bf5d3fee9a7b": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.0026390000130049884,
+          "download_s": 0.01664783398155123,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.019922417006455362,
+          "server_completion_s": 0.020762374973855913
+        },
+        "7336e25c-2145-40bc-9f13-21f607336058": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.0027012499631382525,
+          "download_s": 0.01935099996626377,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.02026099996874109,
+          "server_completion_s": 0.0209411249961704
+        },
+        "7b73ddaf-b10e-4f2c-8344-7a941afbb499": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.0027605000068433583,
+          "download_s": 0.013706208963412791,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.019549249962437898,
+          "server_completion_s": 0.020410416997037828
+        },
+        "a52dc77e-9a75-4540-8cee-50e3fcc3d0bd": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.010524083976633847,
+          "download_s": 0.020721083972603083,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.021373958967160434,
+          "server_completion_s": 0.023510666971560568
+        },
+        "d4d53cce-e028-45cc-a7ca-bfc44e6980db": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.019415709015447646,
+          "download_s": 0.023015333979856223,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.023978292010724545,
+          "server_completion_s": 0.0322102089994587
+        },
+        "d555d34f-c817-45f8-abfb-a2afac9f7c2e": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.019810916972346604,
+          "download_s": 0.02912729198578745,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.03250595898134634,
+          "server_completion_s": 0.03522437496576458
+        },
+        "a196dc1a-7552-48b7-963d-850213308ae7": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.02009683399228379,
+          "download_s": 0.02787137497216463,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.03234820900252089,
+          "server_completion_s": 0.035220124991610646
+        },
+        "bda5c2c5-cfdb-4256-b6d8-8e26c87ad695": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.020805042004212737,
+          "download_s": 0.03193516697501764,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.033113749988842756,
+          "server_completion_s": 0.035762749961577356
+        },
+        "2e8d6c66-a658-4836-88db-97afc5b95359": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.0235205419594422,
+          "download_s": 0.035126541974022985,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.0366337500163354,
+          "server_completion_s": 0.03859270899556577
+        },
+        "ad275f78-e446-4537-a629-8ffd81e1c8dd": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.02442254195921123,
+          "download_s": 0.035725916968658566,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.03676687501138076,
+          "server_completion_s": 0.038599708990659565
+        },
+        "144b783a-53de-46ad-bed6-a62956896323": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.03279174998169765,
+          "download_s": 0.03851195896277204,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.03961287497077137,
+          "server_completion_s": 0.04305987496627495
+        },
+        "d5d96635-e849-47fd-b9e3-9031748f57cb": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.03285149997100234,
+          "download_s": 0.03764524997677654,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.038820084009785205,
+          "server_completion_s": 0.03977949998807162
+        },
+        "32b1589c-5d2f-4e71-8a6c-0886a14192bc": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.03523354197386652,
+          "download_s": 0.03949920897139236,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.042893624980933964,
+          "server_completion_s": 0.04555191699182615
+        },
+        "f8932a62-f73e-4d5a-b77d-e150b14adacc": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.0369678339920938,
+          "download_s": 0.042541458969935775,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.0436089169816114,
+          "server_completion_s": 0.05033066699979827
+        },
+        "16c434be-19ff-48c6-acda-d448c9414894": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.038607208989560604,
+          "download_s": 0.0454383339965716,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.050510208995547146,
+          "server_completion_s": 0.05480916699161753
+        },
+        "da37adbc-b7eb-4c7a-9408-87937d0d0c26": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.039114333980251104,
+          "download_s": 0.04873749997932464,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.05063654197147116,
+          "server_completion_s": 0.054812499962281436
+        },
+        "0172b4a1-24ba-4d78-be40-7f24c6f8c356": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.03986104199429974,
+          "download_s": 0.05017125001177192,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.051188874989748,
+          "server_completion_s": 0.05804083397379145
+        },
+        "378509e2-60b7-4f82-be82-522fde8d3e41": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.043180583976209164,
+          "download_s": 0.05472974997246638,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.05853787501109764,
+          "server_completion_s": 0.059098583995364606
+        },
+        "0c196188-a405-4b0b-8590-eff9536af5cd": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.04556270898319781,
+          "download_s": 0.05800787499174476,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.05920658400282264,
+          "server_completion_s": 0.06429741700412706
+        },
+        "2d788b88-a0ef-4157-960a-f3bf8c19db69": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.05081375001464039,
+          "download_s": 0.059753583976998925,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.06371808401308954,
+          "server_completion_s": 0.064686041965615
+        },
+        "3850523b-7d87-4b17-9f0a-4fe97e4eb9a2": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.050974334008060396,
+          "download_s": 0.06330754200462252,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.06449583399808034,
+          "server_completion_s": 0.06525495898677036
+        },
+        "fbd108ba-c512-4bbc-b21c-fb55f34ebbea": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.05490387498866767,
+          "download_s": 0.0641095419996418,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.06480933399870992,
+          "server_completion_s": 0.06548499997006729
+        },
+        "6287c55a-90ee-48b4-94f7-e69f89cea53d": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.05874716700054705,
+          "download_s": 0.06515350000699982,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.06590904196491465,
+          "server_completion_s": 0.0668219169601798
+        },
+        "d14652e6-cde0-4cf1-abed-20fd4f79b0e5": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.06339795899111778,
+          "download_s": 0.06641479197423905,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.06699704198399559,
+          "server_completion_s": 0.0710653749993071
+        },
+        "dcf2c10a-0eac-4f1c-851a-5e9bfe5d5bb5": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.0643145419890061,
+          "download_s": 0.0678191669867374,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.07078937499318272,
+          "server_completion_s": 0.07173274998785928
+        },
+        "6ab087ec-1283-4c6b-8f23-290077ea09d0": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.06518924998817965,
+          "download_s": 0.07061687496025115,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.07153049996122718,
+          "server_completion_s": 0.07402270898455754
+        },
+        "ee84045e-3062-454d-b86d-c14fb7e53954": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.06542008399264887,
+          "download_s": 0.07236616697628051,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.07418608397711068,
+          "server_completion_s": 0.07526625000173226
+        },
+        "0e978acc-c003-4d83-a59b-ef3171eb0b8d": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.06744529196294025,
+          "download_s": 0.0739869590033777,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.07502804195974022,
+          "server_completion_s": 0.08796704199630767
+        },
+        "52bb2f48-fad0-4ff0-a576-63defe9f1ce0": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.07109145901631564,
+          "download_s": 0.0771619169972837,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.08768870896892622,
+          "server_completion_s": 0.08885579201159999
+        },
+        "15c1493f-960f-4d4c-b600-59dd5042ac1e": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.07126649998826906,
+          "download_s": 0.08434104197658598,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.08782099996460602,
+          "server_completion_s": 0.08885891700629145
+        },
+        "3a973847-f922-4204-b29a-fd6fcd3e44fa": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.07187524996697903,
+          "download_s": 0.08734212501440197,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.08840524998959154,
+          "server_completion_s": 0.08930104196770117
+        },
+        "94bc471d-97b1-4cee-b18e-602238af5fec": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.07470337499398738,
+          "download_s": 0.08879062498454005,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.08942274999571964,
+          "server_completion_s": 0.09125604201108217
+        },
+        "a778c702-ad0b-4717-9e25-d504a7288d4a": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.0752767919912003,
+          "download_s": 0.08927374996710569,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.09011854196432978,
+          "server_completion_s": 0.0915266249794513
+        },
+        "93aa3743-1e2d-445f-b68e-8f7e1bcd7558": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.08810508396709338,
+          "download_s": 0.09121370897628367,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.09191650000866503,
+          "server_completion_s": 0.09586529200896621
+        },
+        "a8c1b63c-aba0-4d40-aa9b-577f8a387965": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.08815724996384233,
+          "download_s": 0.09066449996316805,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.09139600000344217,
+          "server_completion_s": 0.09585616696858779
+        },
+        "9e3724de-7c5b-4493-b766-e2c54ecfd0ad": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.08894074999261647,
+          "download_s": 0.09577025001635775,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.10342958400724456,
+          "server_completion_s": 0.15754945896333084
+        },
+        "dd5e0054-ff55-44de-8465-75d361f568d0": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.09126899996772408,
+          "download_s": 0.1467335419729352,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.15350904199294746,
+          "server_completion_s": 0.16076308401534334
+        },
+        "53c56652-6602-4fe2-802b-5235f20b79ec": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.0915342919761315,
+          "download_s": 0.1514864590135403,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.15937800001120195,
+          "server_completion_s": 0.1725994169828482
+        },
+        "e3d05b4f-0b00-4d87-b234-287499d3d572": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.09597525000572205,
+          "download_s": 0.1683212500065565,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.17311024997616187,
+          "server_completion_s": 0.1800154999946244
+        },
+        "2cd053a5-9e97-462b-a318-9deb8655e950": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.09604208398377523,
+          "download_s": 0.17140549997566268,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.17946320900227875,
+          "server_completion_s": 0.18461504200240597
+        },
+        "ebab4911-f4e9-4da3-b762-22311d54d5a8": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.15838249999796972,
+          "download_s": 0.17707308399258181,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.17964937497163191,
+          "server_completion_s": 0.1846218749997206
+        },
+        "acc2ae38-d112-41c6-bbf9-744fab8e1fe2": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.16066449997015297,
+          "download_s": 0.1792659590137191,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.18070008396171033,
+          "server_completion_s": 0.18462737498339266
+        },
+        "47dd0ab8-2dae-45d6-912e-8c4b7bb69578": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.17246412497479469,
+          "download_s": 0.18448766699293628,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.18746312498115003,
+          "server_completion_s": 0.19758516701404005
+        },
+        "422c62ed-4fa2-4031-a361-827acbd3c060": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.18005179200554267,
+          "download_s": 0.19474674999946728,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.19838516699383035,
+          "server_completion_s": 0.2090994999743998
+        },
+        "06afe94c-48b7-4336-95d7-4baf40e55074": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.18032329197740182,
+          "download_s": 0.19057616696227342,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.19810004200553522,
+          "server_completion_s": 0.2090948749682866
+        },
+        "4a085267-5efb-4bed-8d17-b1bf26c1ae82": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.18038083397550508,
+          "download_s": 0.19669700000667945,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.20870787499006838,
+          "server_completion_s": 0.21137962496140972
+        },
+        "70075bc3-8d72-45e2-8fab-48c2e802c9ca": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.18482008395949379,
+          "download_s": 0.20293120900169015,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.21113033400615677,
+          "server_completion_s": 0.22083916701376438
+        },
+        "a28c41a6-49e9-430b-831a-d472965c775e": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.18784420896554366,
+          "download_s": 0.21097987500252202,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.21234337496571243,
+          "server_completion_s": 0.22634537500562146
+        },
+        "9962fd34-b4de-4986-b1c9-e18d4029c2dc": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.20739329198841006,
+          "download_s": 0.2186827919795178,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.22616062499582767,
+          "server_completion_s": 0.22716637497069314
+        },
+        "d0d12902-28dc-4a95-9c57-cb7d5f4f0127": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.20911091699963436,
+          "download_s": 0.22596395900473,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.22698991699144244,
+          "server_completion_s": 0.2296667500049807
+        },
+        "96bd1f6a-15e2-43f6-a499-09d25d17adb2": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.20918333396548405,
+          "download_s": 0.22069245897000656,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.22671787498984486,
+          "server_completion_s": 0.22947466699406505
+        },
+        "b1aadebb-7c77-4344-8db9-ffe89c902e00": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.21150970901362598,
+          "download_s": 0.2293573750066571,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.2303490840131417,
+          "server_completion_s": 0.2399829999776557
+        },
+        "378533cd-4632-437b-8691-4103884ef48a": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.226379208965227,
+          "download_s": 0.23821674997452646,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.24036875000456348,
+          "server_completion_s": 0.24646470899460837
+        },
+        "029563f6-2611-4bec-8b42-6be385cd5fc5": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.22661708400119096,
+          "download_s": 0.23678741697221994,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.24023412499809638,
+          "server_completion_s": 0.2464612919720821
+        },
+        "3f98348d-d960-4397-bd83-bd350d350af7": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.22689233400160447,
+          "download_s": 0.23989391699433327,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.24628637498244643,
+          "server_completion_s": 0.2511095419758931
+        },
+        "c4fc0a82-630a-45bd-a3af-3cf59bf6e17a": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.22940141696017236,
+          "download_s": 0.2461433339631185,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.2508278340101242,
+          "server_completion_s": 0.262016374967061
+        },
+        "3684be24-3801-4627-899c-0c6152111b63": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.2305718749994412,
+          "download_s": 0.2505478750099428,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.2623069589608349,
+          "server_completion_s": 0.2700457919854671
+        },
+        "f9776cec-2a73-4e8f-907a-06a09791ee57": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.24068770901067182,
+          "download_s": 0.2588008340098895,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.2631130419904366,
+          "server_completion_s": 0.2700489590060897
+        },
+        "aa7f0c5f-df2c-46bb-b655-e333bfb6eaaf": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.24075208400608972,
+          "download_s": 0.2618959589744918,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.2641173339798115,
+          "server_completion_s": 0.2701829170109704
+        },
+        "76b8de01-536b-495e-9590-47ba12fb5b34": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.24660812498768792,
+          "download_s": 0.27000399999087676,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.27286670898320153,
+          "server_completion_s": 0.2802309590042569
+        },
+        "42ea8cb3-b0a0-42e6-991f-08a59eaa4cc3": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.2513154170010239,
+          "download_s": 0.27264937496511266,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.28031216701492667,
+          "server_completion_s": 0.28502800001297146
+        },
+        "38eef908-998a-4cfb-aba5-0c2697a82195": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.2627416249597445,
+          "download_s": 0.2784721669740975,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.28063824999844655,
+          "server_completion_s": 0.28545008396031335
+        },
+        "fd15cbea-1aff-4701-84f7-e8220f1edf92": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.26350204198388383,
+          "download_s": 0.2801442499621771,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.28514412499498576,
+          "server_completion_s": 0.2872195839881897
+        },
+        "76eb2286-efd3-4c7c-97db-4c2e11dbed83": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.27023254201048985,
+          "download_s": 0.2849861250142567,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.2870235840091482,
+          "server_completion_s": 0.2948963749804534
+        },
+        "fa30eb91-7a38-467f-a1d1-ee1c7480c9f1": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.2730713749770075,
+          "download_s": 0.2868030839599669,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.29496812500292435,
+          "server_completion_s": 0.2998132919892669
+        },
+        "a7ddc71f-4c0d-41ba-b86f-37810f0c2961": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.2804859589668922,
+          "download_s": 0.29271770897321403,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.2952482500113547,
+          "server_completion_s": 0.2998167499899864
+        },
+        "93ed87ed-09ad-480a-8cab-05515bba7a9e": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.2809494999819435,
+          "download_s": 0.2948042919742875,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.29995499999495223,
+          "server_completion_s": 0.30320249998476356
+        },
+        "12bae642-7000-42c0-820c-0e90a36af0c1": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.2854607090121135,
+          "download_s": 0.29976333398371935,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.30359562498051673,
+          "server_completion_s": 0.3152470840141177
+        },
+        "be40e94b-aa5b-45fa-8291-b377652c0b45": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.2872302499599755,
+          "download_s": 0.3031569169834256,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.31505791697418317,
+          "server_completion_s": 0.320855500001926
+        },
+        "76ef079f-dc29-439e-83b6-4b44328eef52": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.29540395899675786,
+          "download_s": 0.309007458970882,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.315351708966773,
+          "server_completion_s": 0.32085899997036904
+        },
+        "3793f5f9-5905-49da-9935-214cde696ab8": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.2956134169944562,
+          "download_s": 0.31488449999596924,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.32094349997350946,
+          "server_completion_s": 0.32350850000511855
+        },
+        "e2a20df3-132e-482b-83c2-7ea5262807d6": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.30029391701100394,
+          "download_s": 0.32075516699114814,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.32368070899974555,
+          "server_completion_s": 0.3303860839805566
+        },
+        "d5d663c7-f5a5-4165-9ed2-535f0317f1ab": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.3038847089628689,
+          "download_s": 0.32346308400155976,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.3304987089941278,
+          "server_completion_s": 0.3355653749895282
+        },
+        "62537ef6-3994-43db-8149-db83d035602a": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.3155125839984976,
+          "download_s": 0.32800320896785706,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.33087599999271333,
+          "server_completion_s": 0.33556866698199883
+        },
+        "cf175c0d-45a3-43e6-8918-90fe3796138e": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.3156968749826774,
+          "download_s": 0.33033745898865163,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.3352649169974029,
+          "server_completion_s": 0.34070295898709446
+        },
+        "267a907b-af9c-46ac-949b-261ce62cea8f": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.3212995840003714,
+          "download_s": 0.3351008339668624,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.34082308399956673,
+          "server_completion_s": 0.3461633750121109
+        },
+        "d406580f-e9fd-49a9-8bf2-bcf2569176b9": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.3240668749785982,
+          "download_s": 0.3405624169972725,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.3458554999670014,
+          "server_completion_s": 0.35184562497306615
+        },
+        "3298c7a5-5474-493b-beb3-98385079b760": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.3313939590007067,
+          "download_s": 0.34558229200774804,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.3470179589930922,
+          "server_completion_s": 0.3521807090146467
+        },
+        "1b632c52-280e-4e36-9cb6-b3a60eb9edf2": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.33160108397714794,
+          "download_s": 0.3427422089735046,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.34654737496748567,
+          "server_completion_s": 0.35184924997156486
+        },
+        "e47aefe5-05b3-4807-92cc-e8fc74daf0a6": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.3357307089609094,
+          "download_s": 0.35175354196690023,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.35383591696154326,
+          "server_completion_s": 0.36466116696828976
+        },
+        "30d5687c-bb8b-41c0-9365-4e5b19d59618": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.3410636250046082,
+          "download_s": 0.3536377499694936,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.36474245897261426,
+          "server_completion_s": 0.3691247919923626
+        },
+        "f7719fe4-4460-47de-8055-dcd7d7a50bb2": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.34631491696927696,
+          "download_s": 0.3612593339639716,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.3651796249905601,
+          "server_completion_s": 0.36912849999498576
+        },
+        "53fb8008-65df-48ad-a615-55715e49f6b3": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.3468878749990836,
+          "download_s": 0.36421475000679493,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.3689341669669375,
+          "server_completion_s": 0.3745993750053458
+        },
+        "422c3228-ebc7-42cc-af9e-536711f39b2f": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.35212620900711045,
+          "download_s": 0.36876770900562406,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.374376208987087,
+          "server_completion_s": 0.3831541669787839
+        },
+        "c858e02c-6e0f-4134-8d07-57c0329751e1": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.35403641697485,
+          "download_s": 0.3738488749950193,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.3751986669958569,
+          "server_completion_s": 0.3837852500146255
+        },
+        "2f3c9b63-61bf-44a0-85f3-d4490677a587": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.36500812496524304,
+          "download_s": 0.37789070897269994,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.383475125010591,
+          "server_completion_s": 0.3851314999628812
+        },
+        "1a721fba-5014-46df-a67a-0970e90729e0": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.36662566696759313,
+          "download_s": 0.3830540839699097,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.38493533397559077,
+          "server_completion_s": 0.39101066696457565
+        },
+        "9fefc45d-03f0-4cc6-b36b-f615f907be5b": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.369283624982927,
+          "download_s": 0.3847703749779612,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.39075249998131767,
+          "server_completion_s": 0.4025062500149943
+        },
+        "5b11d06b-9396-4858-a7a0-1d78416eb592": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.37483008397975937,
+          "download_s": 0.3904820419847965,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.39163441699929535,
+          "server_completion_s": 0.4040989589993842
+        },
+        "90b5d732-b51e-4a59-9b90-08c0e9d57b3e": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.38330254197353497,
+          "download_s": 0.3929746669600718,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.4028519169660285,
+          "server_completion_s": 0.40913754201028496
+        },
+        "02051df2-3a62-4351-a4f4-a2145731d4cc": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.38380141695961356,
+          "download_s": 0.40096733398968354,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.4086604170151986,
+          "server_completion_s": 0.4147825840045698
+        },
+        "b91c14b3-76db-4af5-89b7-486d2c3ae71c": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.38534712500404567,
+          "download_s": 0.4073386669624597,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.41422354197129607,
+          "server_completion_s": 0.4268466249923222
+        },
+        "5b3d2040-918d-4e5b-a30e-3bfae4c44e87": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.391023124975618,
+          "download_s": 0.4140071669826284,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.41734354197978973,
+          "server_completion_s": 0.4268599589704536
+        },
+        "78d1e7d9-6fc7-418b-9ff5-5438d3e8d401": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.4026479169842787,
+          "download_s": 0.42481429199688137,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.42914654198102653,
+          "server_completion_s": 0.4401255839620717
+        },
+        "49c90462-903d-412e-9be5-9ba785ebfff0": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.4041185000096448,
+          "download_s": 0.426226791983936,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.4303739999886602,
+          "server_completion_s": 0.4409440839663148
+        },
+        "e89d8b30-b93e-4b54-b7a1-bdee27524b74": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.4144442919641733,
+          "download_s": 0.4341556669678539,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.4404102499829605,
+          "server_completion_s": 0.44176195899490267
+        },
+        "1de86912-96df-4e0f-943b-0d6e6695d274": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.41717199998674914,
+          "download_s": 0.4400362499873154,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.4415154170128517,
+          "server_completion_s": 0.4462687089690007
+        },
+        "fddf150d-734e-486e-9f43-3b0ae429eb42": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.42687224998371676,
+          "download_s": 0.445955958974082,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.44834837497910485,
+          "server_completion_s": 0.4566663749865256
+        },
+        "9ec509d6-5374-44f8-a8ee-ae2aba7db7ae": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.4407108339946717,
+          "download_s": 0.4526637090020813,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.4572108339634724,
+          "server_completion_s": 0.4633138749632053
+        },
+        "03330cc8-38fe-46a3-a5b3-bbd6b6e70aca": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.440971834002994,
+          "download_s": 0.4563351249671541,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.4581201669643633,
+          "server_completion_s": 0.46525812498293817
+        },
+        "18960045-5650-44b7-8dbd-0f99813371f6": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.4412790419883095,
+          "download_s": 0.45123179198708385,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.45686733396723866,
+          "server_completion_s": 0.46331008401466534
+        },
+        "8cec75fe-b0f8-4eb5-b8b0-3edae76b8598": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.44601154199335724,
+          "download_s": 0.463220999983605,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.46579549997113645,
+          "server_completion_s": 0.47399016696726903
+        },
+        "a960bb94-230b-4d54-ad43-0a7ad7bedac8": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.4488941669696942,
+          "download_s": 0.4652182499994524,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.46650970896007493,
+          "server_completion_s": 0.4821837499621324
+        },
+        "0f461f00-9db5-4d9e-bdcf-cd82f38941b4": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.4576973340008408,
+          "download_s": 0.4694182919920422,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.4741805419907905,
+          "server_completion_s": 0.4829852089751512
+        },
+        "bd22d9c1-4d41-4a1f-a3e6-aa1612795ff9": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.45778966700891033,
+          "download_s": 0.47386108397040516,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.482771834009327,
+          "server_completion_s": 0.48509087500860915
+        },
+        "7ff9ab90-a341-4677-8225-72c744c49ebc": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.46332245896337554,
+          "download_s": 0.4819818339892663,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.48321208398556337,
+          "server_completion_s": 0.48531579197151586
+        },
+        "13512912-2937-4e0a-8cb2-5a3703aad1c2": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.46603224996943027,
+          "download_s": 0.4849792500026524,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.48714133398607373,
+          "server_completion_s": 0.4881623339606449
+        },
+        "66a14c65-d09f-418b-b101-546e78ca30ec": {
+          "body_bytes": 1048710,
+          "sha256_verified": true,
+          "dispatch_s": 0.47393345896853134,
+          "download_s": 0.4870367089752108,
+          "sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+          "verification_s": 0.487796499975957,
+          "server_completion_s": 0.48851387499598786
+        }
+      },
+      "environment": {
+        "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "python": "3.14.5",
+        "aiohttp": "3.14.3",
+        "kind": "loopback_simulator"
+      },
+      "mode": "apk",
+      "configured_slots": 5,
+      "targeted_devices": 110,
+      "fixture_payload_bytes": 1048576,
+      "upload_file_bytes": 1048710,
+      "prepare_s": 0.005354207998607308,
+      "artifact_size_bytes": 1048710,
+      "artifact_sha256": "e2332b4565f9082a0bbc2bb83a1b5124452a29f01c20686a157746f702c31d52",
+      "server_cpu_s": 0.17297799999999997,
+      "receivers_cpu_s": 0.21189699999999997,
+      "peak_server_rss_bytes": 59949056,
+      "peak_receivers_rss_bytes": 55984128,
+      "wire_egress_bytes": null,
+      "packet_loss_rate": null,
+      "http_range_repair_bytes": 0,
+      "fec_bytes": 0,
+      "sampled_peak_storage_bytes": {
+        "server": 1198816,
+        "receivers_total": 2621192
+      }
+    },
+    "push": {
+      "total_distribution_s": 1.620383541972842,
+      "verified_devices": 110,
+      "successful_devices": 110,
+      "artifact_body_bytes_received": 115391760,
+      "aggregate_useful_mbps": 569.7009726944461,
+      "admin_ws_ping_ms": [
+        1.6312500229105353,
+        0.6290829624049366,
+        0.33741601509973407,
+        0.35370903788134456,
+        0.15070900553837419,
+        0.2673749695532024,
+        7.078584050759673,
+        0.17154199304059148,
+        0.15191599959507585,
+        0.2811659942381084,
+        0.4193339846096933,
+        0.4174589994363487,
+        0.4985000123269856,
+        3.6350000300444663,
+        0.42949995258823037,
+        0.18287502462044358
+      ],
+      "devices": {
+        "5a13f3aa-3fae-4df9-89b0-36a8e1d7d0f4": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6169412499875762,
+          "download_s": 0.6390234169666655,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.6396582080051303,
+          "server_completion_s": 0.7126708329888061
+        },
+        "38179dab-edfa-4584-8305-62044930f161": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.333687916980125,
+          "download_s": 0.3525990420021117,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.35323695797706023,
+          "server_completion_s": 0.4300379999913275
+        },
+        "d5530cf8-e4f6-4b67-bf89-5268d74af8ec": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3450960419722833,
+          "download_s": 1.3643457079888321,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.3650655419914983,
+          "server_completion_s": 1.436314416991081
+        },
+        "441d59a4-826c-4aba-b710-88e6b7cb9aa9": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.4464873749529943,
+          "download_s": 0.4636681669508107,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.4642611249582842,
+          "server_completion_s": 0.547367374994792
+        },
+        "089f5cbc-4810-4879-91b1-7839a6226032": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.07574545795796439,
+          "download_s": 0.09686404198873788,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.0975976669578813,
+          "server_completion_s": 0.18030829197959974
+        },
+        "e971040a-1b99-4de3-9e89-02a04d4476ba": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.4394831669633277,
+          "download_s": 1.4588275830028579,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.4595567079959437,
+          "server_completion_s": 1.5334347079624422
+        },
+        "5fb20300-539a-4a92-8909-b86508b03e63": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6397765419678763,
+          "download_s": 0.6628574579954147,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.6635568329948001,
+          "server_completion_s": 0.7400454169837758
+        },
+        "589912c5-33c1-49a3-bef8-03df1e5a47de": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6039954169536941,
+          "download_s": 0.6206256249570288,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.6212425829726271,
+          "server_completion_s": 0.6868292499566451
+        },
+        "04b66616-ec71-407b-93cc-6198f0128115": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.03298816696042195,
+          "download_s": 0.04582683299668133,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.04644220799673349,
+          "server_completion_s": 0.1352913329610601
+        },
+        "8fb9104e-dbfa-47f3-b6ce-5fc2b6ca34b1": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.8152505419566296,
+          "download_s": 0.8340091249556281,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.8350447919801809,
+          "server_completion_s": 0.9526578329969198
+        },
+        "7742e59e-1910-46e5-86c7-319932a989a8": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7200681249960326,
+          "download_s": 0.7361241249600425,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.7367402919917367,
+          "server_completion_s": 0.8124337499612011
+        },
+        "6584c61a-d60b-48a8-9217-2de267dd60d5": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6668756249709986,
+          "download_s": 0.6851674999925308,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.6858178749680519,
+          "server_completion_s": 0.7558831669739448
+        },
+        "a8326d16-9a42-494a-bc21-4ecf83c6e2d4": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.9717217079596594,
+          "download_s": 0.9957552079576999,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.9965146670001559,
+          "server_completion_s": 1.0982302919728681
+        },
+        "caf55c5c-2019-4252-b9b3-7b9c3548226e": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.2880152500001714,
+          "download_s": 1.3072582919849083,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.3079499999876134,
+          "server_completion_s": 1.3826340829837136
+        },
+        "15e85321-79f1-4048-9539-17b4e08bca98": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.15293424995616078,
+          "download_s": 0.17067829199368134,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.17130804195767269,
+          "server_completion_s": 0.2487944579916075
+        },
+        "299fd552-6b88-42fa-bb91-b982f5eab199": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.2385297499713488,
+          "download_s": 0.25534416700247675,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.2559599579544738,
+          "server_completion_s": 0.33071308297803625
+        },
+        "2890a872-48f6-4182-b0fb-53e3fa1841b4": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.20970449998276308,
+          "download_s": 0.22837512497790158,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.22900041699176654,
+          "server_completion_s": 0.30138016695855185
+        },
+        "cea95d68-2b5b-4025-ac24-6b483ccaead3": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3154772499692626,
+          "download_s": 1.336630207952112,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.3379752499749884,
+          "server_completion_s": 1.4094731249497272
+        },
+        "c37e9866-69ab-4f1a-a58b-c777fdfb531a": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.234820541983936,
+          "download_s": 1.251857207971625,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.2524841249687597,
+          "server_completion_s": 1.3272072919644415
+        },
+        "fe33a94a-50b8-41e2-82d0-509671b17dbd": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.5624366669799201,
+          "download_s": 1.5779602080001496,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.578574041952379,
+          "server_completion_s": 1.618271499988623
+        },
+        "40915f4c-bafc-4e61-93d9-386545832884": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.40492370800348,
+          "download_s": 0.42273154197027907,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.4233378749922849,
+          "server_completion_s": 0.5061095419805497
+        },
+        "de2840c7-0155-42e6-86aa-9aa0f665241c": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3987896670005284,
+          "download_s": 1.4176367079489864,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.4183133749756962,
+          "server_completion_s": 1.4918758749845438
+        },
+        "003ae202-01a1-4fa3-8ee9-09c476526037": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.015062582970131189,
+          "download_s": 0.023879624961409718,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.02460366697050631,
+          "server_completion_s": 0.08600916696013883
+        },
+        "fa93bd57-029c-46d2-92bb-ac806ddb98af": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.5364867500029504,
+          "download_s": 1.5553700419841334,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.555978124961257,
+          "server_completion_s": 1.6084233329747804
+        },
+        "f6fc53d3-a882-409d-aebf-4b9753f5d603": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.4949337919824757,
+          "download_s": 1.5150561250047758,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.5156931249657646,
+          "server_completion_s": 1.5826139169512317
+        },
+        "c37d98bf-dfb4-4390-afa0-4fce9b0b442d": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.2213898749905638,
+          "download_s": 1.2387160419602878,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.2393709169700742,
+          "server_completion_s": 1.312518041988369
+        },
+        "de2fecd7-b347-4035-8300-f3d041b6539e": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.412446166970767,
+          "download_s": 1.4306817500037141,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.431303166958969,
+          "server_completion_s": 1.5056947079719976
+        },
+        "b85a7f1d-ea53-498c-8b83-ae8d0c11b3c1": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.14123099995777,
+          "download_s": 1.158516666968353,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.1591560829547234,
+          "server_completion_s": 1.2318117919494398
+        },
+        "aacbefa7-0d17-4149-8808-03c7bb4ef3a9": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.9900317919673398,
+          "download_s": 1.0102230419870466,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.010906082985457,
+          "server_completion_s": 1.123667707957793
+        },
+        "4d9bf88b-53d7-4983-b564-e519e42b7070": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5227751249913126,
+          "download_s": 0.5397196249687113,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.5403583329753019,
+          "server_completion_s": 0.6154072499484755
+        },
+        "01fe2a8d-da22-4465-ba4f-c6af4bd95bf4": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.019601707987021655,
+          "download_s": 0.02990887500345707,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.030548541981261224,
+          "server_completion_s": 0.10048158298013732
+        },
+        "0f8e7995-7a8f-4774-b15f-40ad8c1bd48d": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.12502974999370053,
+          "download_s": 0.14353099995059893,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.144145916972775,
+          "server_completion_s": 0.22261083294870332
+        },
+        "bd7ec5e6-f18c-4433-a5b0-20cde9fae770": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.1683438749751076,
+          "download_s": 1.1853009169572033,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.1859169169911183,
+          "server_completion_s": 1.258221791998949
+        },
+        "d0699afd-896b-45ca-b7ec-4f6e9368549c": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3300670000026003,
+          "download_s": 1.3517319999518804,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.3523952079704031,
+          "server_completion_s": 1.4228593749576248
+        },
+        "4e267099-559e-4ea2-a0c7-cedf9f92db62": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.536681666970253,
+          "download_s": 0.5608179999981076,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.56149795796955,
+          "server_completion_s": 0.6395587919978425
+        },
+        "88ea7408-31da-4677-ad1f-31b79c11555f": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7767889579990879,
+          "download_s": 0.7934355829493143,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.7940967920003459,
+          "server_completion_s": 0.9000277919694781
+        },
+        "ff2198a5-6734-4966-a1c0-a84bf64caf41": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.5735195829765871,
+          "download_s": 1.59159541700501,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.5922481669695117,
+          "server_completion_s": 1.620383541972842
+        },
+        "b1ba70ee-5a8b-4479-9b90-e044c7ef596a": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.1017061249585822,
+          "download_s": 1.1321124999667518,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.1327961669885553,
+          "server_completion_s": 1.2051752499537542
+        },
+        "9a5db619-4e1e-4d51-8ddf-25cc2dc70aa4": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.9246897079865448,
+          "download_s": 0.9453232499654405,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.9463309169514105,
+          "server_completion_s": 1.0324135829578154
+        },
+        "6acfb46a-5fee-47f3-bb8d-ed5431ed3b82": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6797240829910152,
+          "download_s": 0.701843166956678,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.7024821249651723,
+          "server_completion_s": 0.7867108329664916
+        },
+        "fbeb5f25-682f-4577-9295-1aa9dabea9c0": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.5504886249545962,
+          "download_s": 1.5728029999881983,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.5736236670054495,
+          "server_completion_s": 1.618271499988623
+        },
+        "438e901f-742a-477d-9fb8-32746499c244": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.43304808298125863,
+          "download_s": 0.4502349579706788,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.4508269999641925,
+          "server_completion_s": 0.533594666980207
+        },
+        "3b53dcc2-2626-416c-88d0-33ca3a5bdb6a": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.3628096249885857,
+          "download_s": 0.3819729169481434,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.3826358749647625,
+          "server_completion_s": 0.45685795799363405
+        },
+        "076c4e6a-5fb4-4d2c-8e60-bff813d03849": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.06415529199875891,
+          "download_s": 0.08345245796954259,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.08419783296994865,
+          "server_completion_s": 0.16412849997868761
+        },
+        "09c909ce-ce24-4bf2-abe4-678dc8056cb3": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.091783374955412,
+          "download_s": 0.11184304195921868,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.1124492499511689,
+          "server_completion_s": 0.1934536669868976
+        },
+        "a1feb2b4-c11c-4067-88a5-e713e1b185ae": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.9559099999605678,
+          "download_s": 0.976628374948632,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.9773619579500519,
+          "server_completion_s": 1.07885583298048
+        },
+        "b0a4123e-fce8-4eb2-af4f-e28e8e8a83aa": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.0828089169808663,
+          "download_s": 1.110520832997281,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.1133544579497539,
+          "server_completion_s": 1.1917598329600878
+        },
+        "6e71d327-13b1-4326-9454-53cd65e8f610": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6940669169998728,
+          "download_s": 0.7107744579552673,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.7114025829941966,
+          "server_completion_s": 0.7867108329664916
+        },
+        "3c38d034-3754-4423-a7a7-1dd4ad691076": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.37829766696086153,
+          "download_s": 0.395453707955312,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.396081457962282,
+          "server_completion_s": 0.47292649996234104
+        },
+        "ec9210f2-ff86-47f0-906c-ec47df9490e9": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.4532447919482365,
+          "download_s": 1.472199791984167,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.4729001249652356,
+          "server_completion_s": 1.547467999975197
+        },
+        "cde5fd80-9069-4858-bf0d-4e00c5bcb807": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.301821083005052,
+          "download_s": 1.3220707919681445,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.3232144169742242,
+          "server_completion_s": 1.3959214999922551
+        },
+        "c81c6fac-4b74-4b77-a7d4-d07dce26e0b2": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.261120499984827,
+          "download_s": 1.2782244579866529,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.2788503329502419,
+          "server_completion_s": 1.355701082968153
+        },
+        "821c4733-8111-4b09-8208-9da3dfb2e779": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7458202079869807,
+          "download_s": 0.7641627079574391,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.7648142499965616,
+          "server_completion_s": 0.8409930419875309
+        },
+        "8aa7ad8a-80cb-4ff8-b523-af5fdd110b52": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7896756669506431,
+          "download_s": 0.8054731249576434,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.8061010829987936,
+          "server_completion_s": 0.921224124962464
+        },
+        "2d3144b0-4f3a-4884-a35c-af1717217def": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.2647419169661589,
+          "download_s": 0.28191879199584946,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.28257449995726347,
+          "server_completion_s": 0.35976587497862056
+        },
+        "56b871fb-7427-4f15-9d26-335a59f9fa26": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5780488749733195,
+          "download_s": 0.5970297500025481,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.5976499999524094,
+          "server_completion_s": 0.6635039999964647
+        },
+        "2f4e2874-8e82-4afd-a1b3-b57ac6b05d0b": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.29124866699567065,
+          "download_s": 0.3103924169554375,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.3111942079849541,
+          "server_completion_s": 0.3887990419752896
+        },
+        "6ec3104d-8fd7-4f0f-bb37-2f8342ea3a14": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7067971249925904,
+          "download_s": 0.7237147499690764,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.7243696670047939,
+          "server_completion_s": 0.7996304580010474
+        },
+        "1c616aec-5664-4e6d-a382-b47fec9c4ba7": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.18320295796729624,
+          "download_s": 0.20010645798174664,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.20072412496665493,
+          "server_completion_s": 0.27512087498325855
+        },
+        "19ef8763-1f74-45ff-8f4d-84d398981e2e": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.16707570798462257,
+          "download_s": 0.18705679196864367,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.18766766699263826,
+          "server_completion_s": 0.2618279999587685
+        },
+        "4cba40db-0027-4c8d-b0e5-49479452a90b": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5092231250018813,
+          "download_s": 0.5265697079594247,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.5271800420014188,
+          "server_completion_s": 0.5996796249528416
+        },
+        "d560d608-2c43-4ce7-9010-2b75bf821a65": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.358620416955091,
+          "download_s": 1.3787900829920545,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.3794648749753833,
+          "server_completion_s": 1.4502979169483297
+        },
+        "12d1f3a6-8f0a-401f-a8cd-e4f717047c45": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.13980299996910617,
+          "download_s": 0.15671287500299513,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.15731116698589176,
+          "server_completion_s": 0.23554895794950426
+        },
+        "beb634b7-0182-4d50-b867-e3261a8db1a0": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.181508416950237,
+          "download_s": 1.198601541982498,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.1992840829771012,
+          "server_completion_s": 1.2715885829529725
+        },
+        "6307827d-bf8c-4a98-96bc-87371b78b096": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6629838329972699,
+          "download_s": 0.6747005829820409,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.6753383329487406,
+          "server_completion_s": 0.7558831669739448
+        },
+        "bac9ae9c-0d6d-4fdd-a0bf-d9034df7e7c9": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.1546491250046529,
+          "download_s": 1.1721546669723466,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.1728149999980815,
+          "server_completion_s": 1.2450952919898555
+        },
+        "4679fd4b-7a72-4f3d-a216-b7f603550e18": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.47602291696239263,
+          "download_s": 0.4992820419720374,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.4999330829596147,
+          "server_completion_s": 0.5736775419791229
+        },
+        "918aca41-7294-4a15-b948-30490f6fd3c8": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.8293436249950901,
+          "download_s": 0.849824125005398,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.8512613329803571,
+          "server_completion_s": 0.9686091669718735
+        },
+        "418ffa7c-cd06-4bfc-935c-d762bdc3c67c": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.4197132079862058,
+          "download_s": 0.4360908329836093,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.4366988329566084,
+          "server_completion_s": 0.5197774169500917
+        },
+        "779ea226-0677-43ab-8e2b-23b20efdf034": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7329610419692472,
+          "download_s": 0.7522090830025263,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.7530963749741204,
+          "server_completion_s": 0.8259242499480024
+        },
+        "ac26a3df-d96a-4688-946e-3885a81668f1": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.020082207978703,
+          "download_s": 1.0395543749909848,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.040204916964285,
+          "server_completion_s": 1.1517239169916138
+        },
+        "c51ab395-5374-4101-ba66-a53dfad8b62f": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.2480068749864586,
+          "download_s": 1.2649997919797897,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.2656135419965722,
+          "server_completion_s": 1.3421398749924265
+        },
+        "06274c21-b7dc-40b0-935e-65851ebdfeee": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.05387312499806285,
+          "download_s": 0.070446916972287,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.07109312497777864,
+          "server_completion_s": 0.16412849997868761
+        },
+        "c2e2f056-f667-4d0a-b2ea-7d1717f92ed9": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.2081438329769298,
+          "download_s": 1.2252409170032479,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.2258787079481408,
+          "server_completion_s": 1.2987290829769336
+        },
+        "f59ff0f7-cb49-4632-892a-2df14b553f5c": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.4807874169782735,
+          "download_s": 1.4994553329888731,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.5001254169619642,
+          "server_completion_s": 1.5734594999812543
+        },
+        "528d9b50-b930-42a5-81e6-c39366f4063f": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5641715829842724,
+          "download_s": 0.5840516249882057,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.584731874987483,
+          "server_completion_s": 0.6497460419777781
+        },
+        "3931e623-ea50-4e14-92ec-c8ca339dbeae": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.3495105829788372,
+          "download_s": 0.3665095829637721,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.3671579579822719,
+          "server_completion_s": 0.4433739999658428
+        },
+        "32d55eae-cf36-4bea-939a-5fc4f5efdaf9": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.3066975830006413,
+          "download_s": 0.32430454198038206,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.3249219579738565,
+          "server_completion_s": 0.4020179169601761
+        },
+        "8d9735fc-ea2d-448b-b14a-4e5ce88b5557": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.8024898329749703,
+          "download_s": 0.8201631249976344,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.8208075419533998,
+          "server_completion_s": 0.9364591669873334
+        },
+        "b037b60f-b43e-49f9-bef5-ba613cbe8245": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.0534028749680147,
+          "download_s": 1.090074707986787,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.0915116249816492,
+          "server_completion_s": 1.1785381669760682
+        },
+        "dee9dfd7-837e-44dc-8831-a740ce56d7de": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.4257742919726297,
+          "download_s": 1.4442271249718033,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.444845207966864,
+          "server_completion_s": 1.5194348329678178
+        },
+        "c9598d77-d246-474d-9561-231f9978471e": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.2744778749765828,
+          "download_s": 1.293804041983094,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.2944819169933908,
+          "server_completion_s": 1.369007374974899
+        },
+        "2deabeaa-6462-47fc-bf6d-88da25941e51": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.2781560419825837,
+          "download_s": 0.29491970798699185,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.29557874996680766,
+          "server_completion_s": 0.3731491669896059
+        },
+        "9f2f60fe-f1a4-4c77-bea4-1e5b8b5cb62a": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.940087582974229,
+          "download_s": 0.9609368749661371,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.9616332079749554,
+          "server_completion_s": 1.0501147079630755
+        },
+        "927571d3-4f4b-4a6e-831d-4b0bc6684a50": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.8443584579508752,
+          "download_s": 0.8874080829555169,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.8891123329522088,
+          "server_completion_s": 0.9860442499630153
+        },
+        "ab399463-1f95-4aa3-b5d6-2b62123a4ae0": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.0058032079832628,
+          "download_s": 1.0255819169688039,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.0262512079789303,
+          "server_completion_s": 1.1382585419923998
+        },
+        "4f2aa5f1-56a0-4061-8a54-79e65e77413e": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5506007919902913,
+          "download_s": 0.5705887079820968,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.5712132079643197,
+          "server_completion_s": 0.6395587919978425
+        },
+        "04f3124b-7a84-43dd-84fe-2de25b20b75c": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.038845499977469444,
+          "download_s": 0.053793041966855526,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.054453416960313916,
+          "server_completion_s": 0.1352913329610601
+        },
+        "5a9bce93-fb99-42a3-b7c7-f3f1ab94c300": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6296892499667592,
+          "download_s": 0.6456883329665288,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.6462973749730736,
+          "server_completion_s": 0.7126708329888061
+        },
+        "b5faedab-4744-4f37-b3a7-5600dc886c09": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.1271020830026828,
+          "download_s": 1.1451123330043629,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.1457359579508193,
+          "server_completion_s": 1.2184427499887533
+        },
+        "0b2bf670-c95c-4bbd-bae7-b3294e620333": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.106852832948789,
+          "download_s": 0.12877108296379447,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.12941291695460677,
+          "server_completion_s": 0.20668262499384582
+        },
+        "35c410c1-3157-40fc-b19e-ede4e6a8e6a6": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.3205393749522045,
+          "download_s": 0.33665795798879117,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.337436500005424,
+          "server_completion_s": 0.4166230419650674
+        },
+        "03ace734-5175-4a4f-9941-4ea1b6072137": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.02555899997241795,
+          "download_s": 0.037129499949514866,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.037800541962496936,
+          "server_completion_s": 0.11907912499736995
+        },
+        "d974ec1c-1aaf-42e3-97ca-a24d9e6d23d3": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3721587079926394,
+          "download_s": 1.3902444169507362,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.3909016669495031,
+          "server_completion_s": 1.463898582966067
+        },
+        "22d9e539-c820-45f8-91c4-6649e051404b": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.19640512496698648,
+          "download_s": 0.2133559579961002,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.21399820799706504,
+          "server_completion_s": 0.28834999998798594
+        },
+        "2b191c5c-f9fc-43e0-85bb-5a0950ea9eed": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.2517157499678433,
+          "download_s": 0.2676867919508368,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.2683387079741806,
+          "server_completion_s": 0.34382937499321997
+        },
+        "4530a9b9-181c-4aaf-89c7-f061fd556f85": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.45994537498336285,
+          "download_s": 0.48115149996010587,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.4821519579854794,
+          "server_completion_s": 0.5613438329892233
+        },
+        "f83ea83f-6ed1-4569-9726-c7a9ba7f36dd": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.5224910419783555,
+          "download_s": 1.5407518330030143,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.5415320829488337,
+          "server_completion_s": 1.6020364169962704
+        },
+        "f22b5eae-fe4e-4f9f-a67a-e95d2fc2de3e": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.4668974579544738,
+          "download_s": 1.485931499977596,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.4868204169906676,
+          "server_completion_s": 1.5609489579801448
+        },
+        "aebc3aae-5f04-4311-8f8c-fd9db30008a6": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.0354667920037173,
+          "download_s": 1.0684365829802118,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.0717972919810563,
+          "server_completion_s": 1.165288624993991
+        },
+        "84c46bc3-6f2f-4f80-b8a7-cfb6652a3f7d": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7603874579654075,
+          "download_s": 0.7796534999506548,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.7802727079833858,
+          "server_completion_s": 0.8594182499800809
+        },
+        "28da1ddb-48a8-4ac3-8efa-0ffadb9762e6": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.22555587498936802,
+          "download_s": 0.24230087496107444,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.24292141699697822,
+          "server_completion_s": 0.3176301670027897
+        },
+        "db041377-37f5-417c-9ded-2d8ad89f4cc5": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.385681041982025,
+          "download_s": 1.4046223749755882,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.4054519169731066,
+          "server_completion_s": 1.477744542004075
+        },
+        "57dc78bb-bfe5-42aa-b2f4-f6e2d2c80652": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.591035874967929,
+          "download_s": 0.6150234579690732,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.6159044999512844,
+          "server_completion_s": 0.6868292499566451
+        },
+        "99eeb2b0-fbb5-4082-a82e-68a42f172c45": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.9055655829724856,
+          "download_s": 0.9289352499763481,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.9296510419808328,
+          "server_completion_s": 1.017044541949872
+        },
+        "bf42c5bd-3eda-4e5e-b209-8ceb1f2fe173": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.194716416997835,
+          "download_s": 1.2119881249964237,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.2126132499543019,
+          "server_completion_s": 1.284826332994271
+        },
+        "3eb6ca66-3690-4694-b2fe-934ed677379c": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.3917870830046013,
+          "download_s": 0.4086605829652399,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.4092634999542497,
+          "server_completion_s": 0.49243445799220353
+        },
+        "48ded337-dd5a-4db4-8605-92c29ff69caa": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.49544691696064547,
+          "download_s": 0.5130224169697613,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.5137191249523312,
+          "server_completion_s": 0.5867366250022314
+        },
+        "f7c477cf-b429-4479-9438-60dad4f61669": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.5088312499574386,
+          "download_s": 1.5314113749773242,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 1.5320800420013256,
+          "server_completion_s": 1.5937739579821937
+        },
+        "94f2aea2-c0d3-47cf-a6cb-f60568ce7410": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.8747895829728805,
+          "download_s": 0.9105922500020824,
+          "sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+          "verification_s": 0.9118642079993151,
+          "server_completion_s": 1.002708874992095
+        }
+      },
+      "environment": {
+        "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "python": "3.14.5",
+        "aiohttp": "3.14.3",
+        "kind": "loopback_simulator"
+      },
+      "mode": "push",
+      "configured_slots": 5,
+      "targeted_devices": 110,
+      "fixture_payload_bytes": 1048576,
+      "upload_file_bytes": 1048576,
+      "prepare_s": 0.03423670801566914,
+      "artifact_size_bytes": 1049016,
+      "artifact_sha256": "35270d545f1f594f718efa2af29bc3c2a2ec8d9b91e40b9eb4b3af3393f0af1c",
+      "server_cpu_s": 1.6455830000000002,
+      "receivers_cpu_s": 0.277224,
+      "peak_server_rss_bytes": 63897600,
+      "peak_receivers_rss_bytes": 53592064,
+      "wire_egress_bytes": null,
+      "packet_loss_rate": null,
+      "http_range_repair_bytes": 0,
+      "fec_bytes": 0,
+      "sampled_peak_storage_bytes": {
+        "server": 5402797,
+        "receivers_total": 7343112
+      }
+    },
+    "sync": {
+      "total_distribution_s": 1.7982776670251042,
+      "verified_devices": 110,
+      "successful_devices": 110,
+      "artifact_body_bytes_received": 115391760,
+      "aggregate_useful_mbps": 513.3434602049767,
+      "admin_ws_ping_ms": [
+        1.5351659967564046,
+        0.23370800772681832,
+        0.15479099238291383,
+        0.14962500426918268,
+        0.206666998565197,
+        0.23108301684260368,
+        0.6030829972587526,
+        0.1438330509699881,
+        26.744957955088466,
+        2.9624589951708913,
+        0.8067500311881304,
+        0.2489170292392373,
+        0.49762503476813436,
+        0.8035830105654895,
+        0.9452920057810843,
+        0.4350829985924065,
+        0.3370830090716481,
+        0.2286669914610684
+      ],
+      "devices": {
+        "270567f5-fef7-4ed1-b756-866cc7157cfe": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.2415474170120433,
+          "download_s": 0.2617729170015082,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.26248008402762935,
+          "server_completion_s": 0.341387709020637
+        },
+        "e58464f6-c4f5-4b46-84cb-0332c147b54c": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.6697060840087943,
+          "download_s": 1.6869197090272792,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.6875305420253426,
+          "server_completion_s": 1.7595703339902684
+        },
+        "95603f67-53bc-4a8a-9f0b-01a0c76eb2c2": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.2191030840040185,
+          "download_s": 1.2386369170271792,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.2393632089952007,
+          "server_completion_s": 1.3182449170271866
+        },
+        "ea726d3d-52eb-4c9b-a286-0f3d6db5a886": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.7114948339876719,
+          "download_s": 1.7284816249739379,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.7291529169888236,
+          "server_completion_s": 1.7870204590144567
+        },
+        "74ca0833-6031-4ded-a149-d00aa31d4f17": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7831732499762438,
+          "download_s": 0.9521222090115771,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.9539150000200607,
+          "server_completion_s": 1.0440874170162715
+        },
+        "65fb217c-6c6c-4630-9f9d-831ab8560ece": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6538147089886479,
+          "download_s": 0.6720684170140885,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.6727726249955595,
+          "server_completion_s": 0.7517339590121992
+        },
+        "9805b57c-995a-434a-98d9-1c99064314a7": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.2782067090156488,
+          "download_s": 1.2971531249932013,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.2978376669925638,
+          "server_completion_s": 1.3747687920113094
+        },
+        "adedc850-4424-4cdf-a78e-d094f33bbb74": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.4461599169881083,
+          "download_s": 1.4668282499769703,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.4675916249980219,
+          "server_completion_s": 1.5516819590120576
+        },
+        "0d95dd4e-a85b-43e3-b9e9-60d0848c4c94": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.10707224998623133,
+          "download_s": 0.1335959589923732,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.13454137498047203,
+          "server_completion_s": 0.20782445900840685
+        },
+        "c2d4a5f3-10a7-4a7f-9c48-a00d5de5ee9c": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.5400567500037141,
+          "download_s": 1.5595215000212193,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.560209584014956,
+          "server_completion_s": 1.6379476669826545
+        },
+        "24b63655-8de6-44a6-8cc4-af9b8d128439": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.22788787499302998,
+          "download_s": 0.24696029198821634,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.2476041669724509,
+          "server_completion_s": 0.3264192920178175
+        },
+        "3593250a-ae3f-4acc-982c-cf42071ef945": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.3143997919978574,
+          "download_s": 0.3345249170088209,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.3352736249798909,
+          "server_completion_s": 0.4153987499885261
+        },
+        "ea25df69-a9d6-42ae-9acc-dd1e8735c005": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.6975651669781655,
+          "download_s": 1.715396958985366,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.716022584005259,
+          "server_completion_s": 1.7795934170135297
+        },
+        "6dd5439e-2740-469a-8cac-e61c07b9da86": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7268539589713328,
+          "download_s": 0.7434441670193337,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.7440899999928661,
+          "server_completion_s": 0.9774285000166856
+        },
+        "1a62b769-398c-4204-a48c-3592cd09fcdd": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.18601495900657028,
+          "download_s": 0.20508124999469146,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.20576645899564028,
+          "server_completion_s": 0.2810739169945009
+        },
+        "656436dd-b7ca-49ac-a012-dbe32698c428": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6390385419945233,
+          "download_s": 0.6566317499964498,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.6573109590099193,
+          "server_completion_s": 0.7378470000112429
+        },
+        "56c9c78c-9994-4ca9-96e0-ec0705e87ae0": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5630357919726521,
+          "download_s": 0.5820921669946983,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.5828475420130417,
+          "server_completion_s": 0.6652247500023805
+        },
+        "90d7ba6f-0ade-442e-a2b4-486b9624d1ae": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.1700700420187786,
+          "download_s": 1.191527542017866,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.1924083749763668,
+          "server_completion_s": 1.2750191669911146
+        },
+        "3bc20cf8-96b8-4c4c-bdb6-9534ccb05251": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.39029658399522305,
+          "download_s": 0.40867320902179927,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.4093801670242101,
+          "server_completion_s": 0.4867430420126766
+        },
+        "a4b844fd-d4c9-4bd1-bf78-a082739778ce": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3638660000287928,
+          "download_s": 1.3817221670178697,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.3824434169800952,
+          "server_completion_s": 1.4742190419929102
+        },
+        "41d5eba1-dda1-4964-a53f-9a5e6186ea77": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.43296474998351187,
+          "download_s": 0.4516096250154078,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.45231062499806285,
+          "server_completion_s": 0.528604292019736
+        },
+        "45d61b40-5d78-48f5-8eb0-78bbb6fe4937": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.4617584589868784,
+          "download_s": 0.47884116700151935,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.47957116697216406,
+          "server_completion_s": 0.5588262500241399
+        },
+        "0b0fc26d-efa6-4b00-8e73-6a0b2a4d561e": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.07791366701712832,
+          "download_s": 0.09871070901863277,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.09938708401750773,
+          "server_completion_s": 0.18092337501002476
+        },
+        "079fe9c8-f862-44c8-8287-672cbcb6acc7": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.0414322090218775,
+          "download_s": 0.05853337497683242,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.05918941699201241,
+          "server_completion_s": 0.13593679200857878
+        },
+        "9b185169-366f-44bb-8ab0-7a06d54623f1": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3214718339731917,
+          "download_s": 1.3383205420104787,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.3389777090051211,
+          "server_completion_s": 1.4257117499946617
+        },
+        "5346f552-e5f8-46d5-b961-f32277b00eb9": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5316378339775838,
+          "download_s": 0.5486570840002969,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.5493137090234086,
+          "server_completion_s": 0.6359194170217961
+        },
+        "ac3e06b5-0656-445c-85f0-bfd7965744a1": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.4131447920226492,
+          "download_s": 1.4348477920284495,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.435583000013139,
+          "server_completion_s": 1.5208225839887746
+        },
+        "339e8791-87f5-4542-9efa-82eae3d63002": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.2995108750183135,
+          "download_s": 0.3185692920233123,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.31924475001869723,
+          "server_completion_s": 0.4012738749734126
+        },
+        "98b01694-2110-4370-b0b4-eb458e6b28ad": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.29284483398078,
+          "download_s": 1.3107723339926451,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.3114540840033442,
+          "server_completion_s": 1.3892968749860302
+        },
+        "cfd76547-a788-423a-bf05-33e4b7b43a36": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.612688374996651,
+          "download_s": 1.632150791992899,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.6328041669912636,
+          "server_completion_s": 1.7084030840196647
+        },
+        "3838b987-03a1-49a9-b5e4-43845abbebd7": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.34457837499212474,
+          "download_s": 0.3642809169832617,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.3649614169844426,
+          "server_completion_s": 0.44376612501218915
+        },
+        "37f170ec-2cce-435b-a53f-097041bf8385": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.3296074590180069,
+          "download_s": 0.34908129199175164,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.34982758399564773,
+          "server_completion_s": 0.42956933402456343
+        },
+        "17afac3e-c818-474c-89ab-d7be405bc530": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.15555258397944272,
+          "download_s": 0.1801747090066783,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.18098304199520499,
+          "server_completion_s": 0.2675287500023842
+        },
+        "dbc3c2c9-be5b-4b61-be11-786321f39afb": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.626916709006764,
+          "download_s": 1.644399249984417,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.645032916974742,
+          "server_completion_s": 1.7222027920070104
+        },
+        "392df4eb-79d5-47e7-8332-3ba16c827738": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.3742269169888459,
+          "download_s": 0.39428991702152416,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.3949946250068024,
+          "server_completion_s": 0.47247633402002975
+        },
+        "97f56855-739b-431c-9b00-fa5ed22b1f6e": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.2639259999850765,
+          "download_s": 1.2824240420013666,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.2831263749976642,
+          "server_completion_s": 1.3601514589972794
+        },
+        "e234de21-7247-4915-9737-fbfb782afd4d": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.6552265419741161,
+          "download_s": 1.6739000839879736,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.6745497090159915,
+          "server_completion_s": 1.7486948749865405
+        },
+        "520a3f7d-a7e9-41e0-8849-1773d403b27d": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5177527500200085,
+          "download_s": 0.5346579590113834,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.5353187500149943,
+          "server_completion_s": 0.6210858750273474
+        },
+        "6c7e1a31-20ad-409a-9008-9e8f44747131": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7128902919939719,
+          "download_s": 0.729295999975875,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.73004795901943,
+          "server_completion_s": 0.9584761669975705
+        },
+        "5cd3cff6-2bc8-4b38-a913-26ea5961dfdb": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5947531249839813,
+          "download_s": 0.6123258339939639,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.6130639999755658,
+          "server_completion_s": 0.6957795000053011
+        },
+        "cb0605c7-43a9-4c69-9e7c-3ed1cbf1d873": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.598645750025753,
+          "download_s": 1.616036500025075,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.6166470000171103,
+          "server_completion_s": 1.6945178339956328
+        },
+        "e9a9bb9b-5265-44ce-8c0c-0de4910469da": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.68381583399605,
+          "download_s": 1.7012493750080466,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.701876709004864,
+          "server_completion_s": 1.7709926249808632
+        },
+        "95001a55-0fcc-42da-a2b4-2ab2ac62030d": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.2034782500122674,
+          "download_s": 1.2217810840229504,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.2224710420123301,
+          "server_completion_s": 1.304300667019561
+        },
+        "7d5d0d11-04ef-43ae-b4da-1cd612500873": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.9956324999802746,
+          "download_s": 1.0150208339910023,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.0159302920219488,
+          "server_completion_s": 1.1033644590061158
+        },
+        "79a75449-7434-4f97-8c20-0c48d0d23f5a": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.9648612500168383,
+          "download_s": 0.9832142089726403,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.9839171670028009,
+          "server_completion_s": 1.0748501669731922
+        },
+        "a159ae38-6aaf-4c64-8219-7538d231bb83": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3490366250043735,
+          "download_s": 1.3679062920273282,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.368606792006176,
+          "server_completion_s": 1.4582822090014815
+        },
+        "75f18948-2208-4540-bcc4-3fad4bb3c063": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.9132630840176716,
+          "download_s": 0.9680892499745823,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.9688064589863643,
+          "server_completion_s": 1.060442875023
+        },
+        "c5f22bb7-ddca-4766-a31a-75538d23c664": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.5702548749977723,
+          "download_s": 1.5877765840268694,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.5884387500118464,
+          "server_completion_s": 1.6666684999945574
+        },
+        "a8801ddf-895d-4004-a0aa-de1dd9d4cc72": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3779982919804752,
+          "download_s": 1.3971998339984566,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.3978928339784034,
+          "server_completion_s": 1.489764042024035
+        },
+        "82fc2319-7eeb-4726-b421-dccf64e80f8a": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.0779885000083596,
+          "download_s": 1.0948296670103446,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.0954814170254394,
+          "server_completion_s": 1.184729625005275
+        },
+        "68889ef8-1ebc-43f6-8b73-8e20586a8b32": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6847192919813097,
+          "download_s": 0.7014516670024022,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.7021544169983827,
+          "server_completion_s": 0.7800831670174375
+        },
+        "8883f0e9-cb4b-4cea-9c7e-ea517f00c60a": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.12105125002563,
+          "download_s": 1.139645292016212,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.1406184589723125,
+          "server_completion_s": 1.2308939999784343
+        },
+        "8235d6e6-8a31-4017-b5f4-665142b13e33": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.0637693339958787,
+          "download_s": 1.0818007920170203,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.0824631670257077,
+          "server_completion_s": 1.1669336669729091
+        },
+        "63b33de5-8583-44c0-aa09-e70d8b07affe": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6243545840261504,
+          "download_s": 0.6444336249842308,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.6451105420128442,
+          "server_completion_s": 0.723582208971493
+        },
+        "f4e88736-b367-4cb1-84bc-cd6ef437e5a4": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.7253262500162236,
+          "download_s": 1.7409377919975668,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.7415450420230627,
+          "server_completion_s": 1.7925317090121098
+        },
+        "96f51147-2239-4890-841b-e44b56325b97": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.2489773340057582,
+          "download_s": 1.2673916249768808,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.2680602499749511,
+          "server_completion_s": 1.3458115420071408
+        },
+        "b9a408ac-10a6-411c-a285-e432db93083c": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.5092012920067646,
+          "download_s": 1.5282864170148969,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.5289265000028536,
+          "server_completion_s": 1.6095733339898288
+        },
+        "6ad60234-62c1-4fd2-a10d-41949281180a": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6988664999953471,
+          "download_s": 0.7153149169753306,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.716002875007689,
+          "server_completion_s": 0.7991332500241697
+        },
+        "7b574d14-cfe4-4353-8055-0f3aca8a9ec3": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.9808646669844165,
+          "download_s": 0.9998852090211585,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.0012041670270264,
+          "server_completion_s": 1.0891681669745594
+        },
+        "aa08fa04-bc5e-4906-8378-45d84ba4099d": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3928671670146286,
+          "download_s": 1.4169182499754243,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.4178883749991655,
+          "server_completion_s": 1.5052070840029046
+        },
+        "4d21f88e-f1ab-45ff-8e8c-af562afa2fda": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.49022758402861655,
+          "download_s": 0.5078491669846699,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.5085103340097703,
+          "server_completion_s": 0.5914761670283042
+        },
+        "45491f77-9048-47de-af52-7081fadd4ab0": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.44763750000856817,
+          "download_s": 0.46548399998573586,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.4661235840176232,
+          "server_completion_s": 0.5422927920008078
+        },
+        "0b7d50c4-6a0d-4daa-b5d8-494be6473c18": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.0997759589808993,
+          "download_s": 0.12143241701414809,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.12232862500241026,
+          "server_completion_s": 0.20782445900840685
+        },
+        "bbff66d4-cec3-4db9-9b5e-0e7d91b56a36": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.5242892500245944,
+          "download_s": 1.5444032920058817,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.5450421670102514,
+          "server_completion_s": 1.6236715000122786
+        },
+        "b78c1883-13b4-4168-8492-bc782b263afd": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.4929882499855012,
+          "download_s": 1.513459249981679,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.5142342919716612,
+          "server_completion_s": 1.5955085000023246
+        },
+        "02714eac-52a4-4e0f-9caa-f6064d4c4722": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.015698208997491747,
+          "download_s": 0.024906791979447007,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.025639874977059662,
+          "server_completion_s": 0.08822420897195116
+        },
+        "09c9c46e-7b9b-430d-8c62-284a4a47f421": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.059016917017288506,
+          "download_s": 0.07747008401202038,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.07850975001929328,
+          "server_completion_s": 0.1650956670055166
+        },
+        "0adc9fa3-147b-4fd6-b86f-10a0558d4054": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.06770429201424122,
+          "download_s": 0.08743166702333838,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.08829129202058539,
+          "server_completion_s": 0.1650956670055166
+        },
+        "6800f11d-7e33-4562-aa51-43e6c4980efc": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6691086670034565,
+          "download_s": 0.6872355840168893,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.6879204169963486,
+          "server_completion_s": 0.7660472500137985
+        },
+        "72ab3751-0230-4cc7-9e07-4642afe5279d": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7691107090213336,
+          "download_s": 0.785817334020976,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.786521875008475,
+          "server_completion_s": 1.0262073749909177
+        },
+        "de937214-c5db-4de9-8c2a-a1bca4730648": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.6411847089766525,
+          "download_s": 1.658757583994884,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.659423708973918,
+          "server_completion_s": 1.7361068750033155
+        },
+        "c860b997-3c0b-42dc-8a64-d81a4b145ac4": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.5845412500202656,
+          "download_s": 1.6027314169914462,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.6033882920164615,
+          "server_completion_s": 1.680815417028498
+        },
+        "92017af6-3583-41f7-88d3-379b4d950f49": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.188263125019148,
+          "download_s": 1.2059677090146579,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.2067687920061871,
+          "server_completion_s": 1.2892782500130124
+        },
+        "2f2ad873-a08e-4ca8-ab9a-db0c6962255e": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.2705766669823788,
+          "download_s": 0.2896704170270823,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.29031012498307973,
+          "server_completion_s": 0.3710642919759266
+        },
+        "31da71af-f3aa-4552-87ae-f73d4b520e71": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.2860390840214677,
+          "download_s": 0.30350204202113673,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.30422908399486914,
+          "server_completion_s": 0.3867159169749357
+        },
+        "57c37221-c5cd-4ef7-a750-352fb9b5681d": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5793807500158437,
+          "download_s": 0.5974933339748532,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.5981731669744477,
+          "server_completion_s": 0.6815861670183949
+        },
+        "9601d9ab-eaf9-4a18-8575-9e8e40fd3ffb": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.2341020840103738,
+          "download_s": 1.2538838749751449,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.254602333996445,
+          "server_completion_s": 1.3320857919752598
+        },
+        "1fdf7faa-0b11-4305-bdc4-998efe5385a0": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.21419791702646762,
+          "download_s": 0.23340016702422872,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.2340715000173077,
+          "server_completion_s": 0.31090054201195017
+        },
+        "8f451ae1-c53b-4d54-bf9d-a74ff84ee6a0": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.136306791973766,
+          "download_s": 1.156689124996774,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.1577384999836795,
+          "server_completion_s": 1.2457772920024581
+        },
+        "b435afd8-0964-448c-94d9-cad2b1e3fcfc": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.477811084012501,
+          "download_s": 1.497739750018809,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.498486917000264,
+          "server_completion_s": 1.5814188750227913
+        },
+        "1588a831-4790-49f2-b7d4-5b1089810859": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.1407587089925073,
+          "download_s": 0.1629208750091493,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.16367820900632069,
+          "server_completion_s": 0.23690825002267957
+        },
+        "84755c16-5b1d-49d2-9537-fa5f9cb931fd": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.092391541984398,
+          "download_s": 1.1088852090178989,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.1095497920177877,
+          "server_completion_s": 1.2002709590015002
+        },
+        "27965c00-c510-4e12-8659-0ac94651561c": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.2562852500122972,
+          "download_s": 0.2734973339829594,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.27443300001323223,
+          "server_completion_s": 0.3568274999852292
+        },
+        "19e5b660-9528-4e30-89d0-4c5201a2edc1": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.1713083339855075,
+          "download_s": 0.1911974169779569,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.191852708987426,
+          "server_completion_s": 0.2675287500023842
+        },
+        "52035523-ab61-42f0-9f41-7cd7c0afb065": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5040178340277635,
+          "download_s": 0.5215855420101434,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.5222502499818802,
+          "server_completion_s": 0.6058478750055656
+        },
+        "fd21b8c3-8376-4821-9c3c-5ef06db93755": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.7377199999755248,
+          "download_s": 1.7516113339806907,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.7522435000282712,
+          "server_completion_s": 1.7961820000200532
+        },
+        "53fadeb5-1902-4391-880b-ffb7dc6530fe": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.5454876670264639,
+          "download_s": 0.5677162919891998,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.5685776669997722,
+          "server_completion_s": 0.6505933339940384
+        },
+        "6dea7eac-c385-42af-8ed1-fd33485fd5ec": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7410685420036316,
+          "download_s": 0.7565858340240084,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.7572935000061989,
+          "server_completion_s": 0.9921728339977562
+        },
+        "05ff9f3a-7e57-407b-9291-af295d6e9e24": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.026268958987202495,
+          "download_s": 0.04135125002358109,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.04222879197914153,
+          "server_completion_s": 0.12182724999729544
+        },
+        "ad578cf0-7208-4ebd-9b26-f3191e7dd3ea": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.4297837920021266,
+          "download_s": 1.450933208980132,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.4517057500197552,
+          "server_completion_s": 1.5363914999761619
+        },
+        "9abd4d14-fec6-40d5-a69f-e5cd28fb9596": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3075059590046294,
+          "download_s": 1.3246232090168633,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.3252402920043096,
+          "server_completion_s": 1.4045734169776551
+        },
+        "7f9dd6b3-c215-4236-ae60-951a5fac6303": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.0118258339934982,
+          "download_s": 1.033848625025712,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.0351033339975402,
+          "server_completion_s": 1.1178289169911295
+        },
+        "7fc23bc7-5e2b-4394-95fe-d8bd9f1de5cd": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.0302222919999622,
+          "download_s": 1.0498099999967963,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.0506258339737542,
+          "server_completion_s": 1.1324776249821298
+        },
+        "400f38b4-3d56-46fd-bae9-f315f1b994f5": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.40465229202527553,
+          "download_s": 0.42266087501775473,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.42335200001252815,
+          "server_completion_s": 0.5009674170287326
+        },
+        "1f0e2783-3d28-421d-a2ca-2c5ec40de827": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.20020320900948718,
+          "download_s": 0.21829175000311807,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.21894233400234953,
+          "server_completion_s": 0.296434624993708
+        },
+        "8ffb73ef-59e3-4b49-87e6-2dc3593aa891": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.152998999983538,
+          "download_s": 1.1757752500125207,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.176481458998751,
+          "server_completion_s": 1.2606825840193778
+        },
+        "06ba3bf6-9ed0-441b-807a-296476d5bf55": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.0359383340110071,
+          "download_s": 0.0523751670261845,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.05339862499386072,
+          "server_completion_s": 0.13593679200857878
+        },
+        "b1d581a6-2e3d-4efd-a073-a366734c5266": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.4615906670223922,
+          "download_s": 1.4820295000099577,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.4827880840166472,
+          "server_completion_s": 1.5669484590180218
+        },
+        "38614fea-f29a-412d-9efd-4c2c00a41e26": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.35996650002198294,
+          "download_s": 0.37773962499340996,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.3784025839995593,
+          "server_completion_s": 0.45864787499886006
+        },
+        "c564e155-c776-4866-bf8b-0d1ed9a8a2cc": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.55520266701933,
+          "download_s": 1.5742614589980803,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.5749507920118049,
+          "server_completion_s": 1.6519358750083484
+        },
+        "14c6d6ba-73ab-4b4b-9f9b-09575f6bfda4": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.13369729201076552,
+          "download_s": 0.15216229198267683,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.15303945902269334,
+          "server_completion_s": 0.23690825002267957
+        },
+        "418ceddf-1c9a-4c45-9aa8-af2089ba150d": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.41872141702333465,
+          "download_s": 0.43609866697806865,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.43679349997546524,
+          "server_completion_s": 0.5146940000122413
+        },
+        "61d4d4e8-075e-42e2-a66b-a91b481fe278": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.6095361249754205,
+          "download_s": 0.6273857500054874,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.6281413339893334,
+          "server_completion_s": 0.7098096249974333
+        },
+        "ff2cad7b-9cd1-4716-ba81-e436ad4d7667": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.748748667014297,
+          "download_s": 1.7624432920129038,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.763055749994237,
+          "server_completion_s": 1.7982776670251042
+        },
+        "7123703d-bfcb-4940-9fc3-023a477efba6": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.7548225839855149,
+          "download_s": 0.7716024169931188,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.7723804999841377,
+          "server_completion_s": 1.0085885840235278
+        },
+        "9be297fb-c0a8-4f22-a587-7ff18674383e": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.3352724590222351,
+          "download_s": 1.3533274169894867,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.354026791988872,
+          "server_completion_s": 1.441877042001579
+        },
+        "4a0c73e9-4c4b-47b6-a145-fa764f5539e1": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.47575679200235754,
+          "download_s": 0.49413120897952467,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.49487737502204254,
+          "server_completion_s": 0.5758904999820516
+        },
+        "054a4b4e-3c08-4fb2-b176-2d283171e060": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 0.019520334026310593,
+          "download_s": 0.032344624982215464,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 0.03302049997728318,
+          "server_completion_s": 0.10529400000814348
+        },
+        "84aa34e7-284d-42cd-b070-0f3cc133141f": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.1064725840114988,
+          "download_s": 1.1237260840134695,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.1244324590079486,
+          "server_completion_s": 1.215689749980811
+        },
+        "8126492c-e3b5-4c0b-a1f7-4bad231575e0": {
+          "body_bytes": 1049016,
+          "sha256_verified": true,
+          "dispatch_s": 1.047269916976802,
+          "download_s": 1.0659442499745637,
+          "sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+          "verification_s": 1.066642083984334,
+          "server_completion_s": 1.1495421250001527
+        }
+      },
+      "environment": {
+        "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+        "python": "3.14.5",
+        "aiohttp": "3.14.3",
+        "kind": "loopback_simulator"
+      },
+      "mode": "sync",
+      "configured_slots": 5,
+      "targeted_devices": 110,
+      "fixture_payload_bytes": 1048576,
+      "upload_file_bytes": 1048576,
+      "prepare_s": 0.04074945900356397,
+      "artifact_size_bytes": 1049016,
+      "artifact_sha256": "10590bec7966353ef2903c2752993993368ec77200b2ee65a7f721c1686c9af0",
+      "server_cpu_s": 1.7549289999999997,
+      "receivers_cpu_s": 0.29507800000000006,
+      "peak_server_rss_bytes": 62881792,
+      "peak_receivers_rss_bytes": 53460992,
+      "wire_egress_bytes": null,
+      "packet_loss_rate": null,
+      "http_range_repair_bytes": 0,
+      "fec_bytes": 0,
+      "sampled_peak_storage_bytes": {
+        "server": 5367865,
+        "receivers_total": 6294096
+      }
+    }
+  }
+}

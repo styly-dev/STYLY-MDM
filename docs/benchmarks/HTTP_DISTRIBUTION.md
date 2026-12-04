@@ -60,7 +60,28 @@ The server code was the `develop` revision `aa00550`. Measurements were made on 
 
 The completed receivers consumed one full artifact each. ZIP preparation was a substantial part of elapsed time for Push/Sync on this host. Benchmark data includes every receiver's digest and timestamps, admin probe samples, process CPU and peak RSS, and sampled storage peaks. The wire and packet-loss counters remain unavailable in the loopback trials. [Raw reports](issue-122-http-loopback.json)
 
+### Loopback capacity smoke test
+
+On 2026-12-04, the same harness exercised 110 loopback receivers with five
+transfer slots and a 1 MiB source, once per workflow. Each run used
+`--devices 110 --slots 5 --payload-bytes 1048576` and measured all terminal
+results. All 330 receiver downloads had the expected size and SHA-256.
+
+| Workflow | Verified successful receivers | Artifact body bytes |
+|---|---:|---:|
+| APK Install | 110 / 110 | 115,358,100 |
+| Push Files | 110 / 110 | 115,391,760 |
+| Sync Folder | 110 / 110 | 115,391,760 |
+
+This checks the harness and existing server paths at the target connection
+count with a small input. The PICO and 50 GB qualification rows are tracked
+below. [Raw capacity reports](issue-122-loopback-scale-smoke.json)
+
 ## Physical PICO procedure in the existing dev environment
+
+Copy the [run worksheet](HTTP_DISTRIBUTION_RUN.md) for each trial. It records
+the initiating console's dispatch timestamp, target-specific terminal and
+integrity evidence, and the available network and resource counters.
 
 1. Start with **one dedicated PICO 4 Ultra Enterprise**, then add **four** for the five-headset cohort. Use the existing development MDM server and matching dev client. Verify the server source revision, client build and firmware, free device and server storage, and Business Mode and storage access. Use the dev console at `http://<dev-server-ip>:7080` under the default dev configuration. Connect headsets to the test SSID on the AP used by the dev environment and confirm the expected device IDs are online. Connect the server over Ethernet when available and record its link speed. Use USB ADB per headset for metrics so collection traffic stays off the test Wi-Fi. Confirm dedicated dev devices before installing any client build, since dev and prod share an Android package ID. [Dev environment setup](../DEVELOPMENT.md#running-a-dev-environment-alongside-production) · [PICO Enterprise API guide](https://business.picoxr.com/us/doc/EnterpriseAPI-Intro)
 2. Use a representative signed, single-package test APK around 1 GB and a separate 1 GB folder containing representative assets. Record exact source and served sizes and SHA-256 values. Use fresh dedicated destinations for the clean runs and the same preseeded destination for paired Sync prune tests. Hold headset placement, sleep policy, AP channel/width, client isolation, multicast rate and IGMP or multicast-to-unicast settings fixed and record them. Keep the existing shared slot budget fixed across paired runs.
@@ -83,3 +104,28 @@ The completed receivers consumed one full artifact each. ZIP preparation was a s
 Compare queue delay and number of transfer waves with the configured budget. Compare server NIC utilization and AP airtime/retries with body throughput. Compare CPU, disk throughput, and admin latency during upload, packaging, download, validation, and apply. Compare server-local and headset-local throughput with their corresponding disk timings. Use the difference between last downloaded, last verified, and last reported success to locate the tail. Loopback removes the Wi-Fi path and exercises the desktop filesystem, so observations from it do not locate the physical PICO or AP bottleneck.
 
 Phase 1 first needs the physical HTTP baseline. For each later comparison, change one factor, repeat with the same conditions, and use the last successful, verified target as the primary outcome. Record the direction and spread of repeat measurements, egress, recovery and integrity. Investigate or revert changes whose benefit is absent or within run-to-run variation. Evaluate FEC only after measuring missing-block repair.
+
+### Multicast feasibility experiment after the physical baseline
+
+1. On the same dev network, use a standalone sender and receiver with
+   synthetic data and numbered UDP datagrams. Start with one awake headset.
+   Compare receive with and without the Android multicast lock at the same
+   send rate, then repeat with the receiver in the background. Android
+   documents `MulticastLock` and `CHANGE_WIFI_MULTICAST_STATE`. The PICO
+   Business Context7 query found no PICO 4 Ultra Enterprise guarantee for
+   multicast reception or background behavior, so qualify both on hardware.
+   [Android multicast lock](https://developer.android.com/reference/android/net/wifi/WifiManager.MulticastLock) · [Android multicast permission](https://developer.android.com/reference/android/Manifest.permission#CHANGE_WIFI_MULTICAST_STATE)
+2. Once reception is confirmed, hold receiver state, datagram size, and AP
+   settings fixed while sweeping the offered send rate on one, then five,
+   headsets. Record unique datagrams received, missing sequences, duplicates,
+   out-of-order delivery and useful bytes per headset. Compute packet loss from
+   missing sequences divided by transmitted datagrams. Use the slowest or
+   highest-loss target to assess the cohort.
+3. With a fixed offered rate and the same placement, test separate runs for
+   relevant AP multicast-rate or multicast-to-unicast settings where the dev
+   AP supports them. Capture both server interface egress and AP airtime.
+   Keep HTTP comparison runs on the matching AP setting.
+4. Record a verified completion time only when every device receives and
+   verifies the payload. Preserve the loss and sender time for incomplete
+   trials. Phase 1 tests raw delivery. HTTP repair and FEC are separate
+   experiments, and any production decision uses complete-delivery time.
