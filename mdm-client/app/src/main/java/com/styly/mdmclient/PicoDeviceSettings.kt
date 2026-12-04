@@ -318,11 +318,15 @@ internal class PicoDeviceSettings(
         }
 
         // PICO may reject a request to stop LBE once Safety zone is off.
-        val stopLbeFirst = values.opt("lbeMode") == false && values.opt("securityZone") == false
+        val disableSafetyZone = values.opt("securityZone") == false
+        val stopLbeFirst = disableSafetyZone && values.opt("lbeMode") == false
         if (stopLbeFirst) {
             configure("lbeMode")
             written.remove("lbeMode")?.let { results.put("lbeMode", verify("lbeMode", it)) }
-            if (results.optJSONObject("lbeMode")?.optString("status") == "applied") {
+        }
+        if (disableSafetyZone) {
+            val lbeResult = if (stopLbeFirst) results.optJSONObject("lbeMode") else verify("lbeMode", false)
+            if (lbeResult?.optString("status") == "applied") {
                 configure("securityZone")
             } else {
                 results.put("securityZone", settingOutcome("failed", reason = "LBE_MODE_OFF_REQUIRED"))
@@ -330,7 +334,7 @@ internal class PicoDeviceSettings(
         }
 
         switches.keys.forEach { key ->
-            if (!stopLbeFirst || key != "securityZone") configure(key)
+            if (!disableSafetyZone || key != "securityZone") configure(key)
         }
         configure("brightness")
         configure("developerMenu")

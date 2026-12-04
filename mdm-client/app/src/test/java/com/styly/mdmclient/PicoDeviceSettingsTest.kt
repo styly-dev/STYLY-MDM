@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_ALLOW_RESET_BOUNDARY
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_BOUNDARY_CONFIRMATION_SCREEN
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_NAVGATION_SWITCH
+import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_SECURITY_ZONE_PERMANENTLY
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_SYSTEM_UPDATE_APP
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_SYSTEM_UPDATE_OTA
 import com.pvr.tobservice.enums.PBS_SwitchEnum.S_OFF
@@ -12,6 +13,7 @@ import com.pvr.tobservice.interfaces.IIntCallback
 import com.pvr.tobservice.interfaces.IToBServiceProxy
 import org.json.JSONObject
 import java.lang.reflect.Proxy
+import java.util.concurrent.TimeoutException
 import java.util.function.Consumer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -144,6 +146,56 @@ class PicoDeviceSettingsTest {
         assertEquals("failed", applied.getJSONObject("securityZone").getString("status"))
         assertEquals("LBE_MODE_OFF_REQUIRED", applied.getJSONObject("securityZone").getString("reason"))
         assertTrue(lbeEnabled)
+    }
+
+    @Test
+    fun `safety zone off requires LBE off even when LBE is unmanaged`() {
+        for (status in listOf("1", null, "0")) {
+            var safetyZoneEnabled = true
+            var dockVisible = true
+            val sdk = IToBServiceProxy::class.java
+            val service = Proxy.newProxyInstance(sdk.classLoader, arrayOf(sdk)) { _, method, args ->
+                check(method.name == "pbsSwitchSystemFunction") { method.name }
+                when (args[0]) {
+                    SFS_SECURITY_ZONE_PERMANENTLY -> safetyZoneEnabled = args[1] == S_ON
+                    SFS_NAVGATION_SWITCH -> dockVisible = args[1] == S_ON
+                    else -> error("Unexpected PICO switch: ${args[0]}")
+                }
+                null
+            } as IToBServiceProxy
+            val lbe = PicoLbeMode(
+                readStatus = { status ?: throw TimeoutException() },
+                setEnabled = { throw AssertionError("Unmanaged LBE must not be written") },
+            )
+            var elapsed = 0L
+            val settings = PicoDeviceSettings(
+                ContextWrapper(null), service, lbe,
+                readSwitchStatus = { key ->
+                    val enabled = when (key) {
+                        SFS_SECURITY_ZONE_PERMANENTLY -> safetyZoneEnabled
+                        SFS_NAVGATION_SWITCH -> dockVisible
+                        else -> error("Unexpected PICO switch: $key")
+                    }
+                    if (enabled) 1 else 0
+                },
+                nowElapsed = { elapsed += 2_000L; elapsed },
+            )
+
+            val request = JSONObject().put("securityZone", false).put("showDock", false)
+            val applied = settings.apply(request, overwrite = false)
+            val safety = applied.getJSONObject("securityZone")
+            if (status == "0") {
+                assertEquals("applied", safety.getString("status"))
+                assertFalse(safetyZoneEnabled)
+            } else {
+                assertEquals("LBE status $status", "failed", safety.getString("status"))
+                assertEquals("LBE_MODE_OFF_REQUIRED", safety.getString("reason"))
+                assertTrue(safetyZoneEnabled)
+            }
+            assertFalse(applied.has("lbeMode"))
+            assertEquals("applied", applied.getJSONObject("showDock").getString("status"))
+            assertFalse(dockVisible)
+        }
     }
 
     @Test

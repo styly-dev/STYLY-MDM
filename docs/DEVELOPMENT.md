@@ -352,9 +352,11 @@ map cannot be identified, deploy the map with LBE On first, then add the boundar
 
 Both LBE results report `LBE_SAFETY_ZONE_REQUIRED` when the package lacks
 managed Safety zone On or the client cannot verify it. Other settings in the
-package continue to apply. If the package requests LBE Off and Safety zone Off,
-the client verifies LBE Off first. If it cannot, the Safety zone result reports
-`LBE_MODE_OFF_REQUIRED`.
+package continue to apply. Before applying Safety zone Off, the client must
+confirm that LBE mode is Off on the headset. If the package also manages LBE
+Off, the client applies it first. If LBE is unmanaged, the client only reads
+its state. If LBE is On or cannot be confirmed Off, the Safety zone result
+reports `LBE_MODE_OFF_REQUIRED` and the client leaves Safety zone unchanged.
 
 An invalid map descriptor reports `INVALID_VALUE`. If the import succeeds but
 the required LBE On step fails, the map reports `MAP_MODE_NOT_APPLIED` and the
