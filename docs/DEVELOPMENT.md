@@ -278,10 +278,12 @@ headset restart. The client reports **Applied** when TobService reads back the
 requested `SFS_NAVGATION_SWITCH` value. Older package-capable clients report
 **Unsupported** for this setting. Clearing **Manage** preserves the current value.
 
-**App updates** under **USB & advanced** controls PICO app updates through
-`SFS_SYSTEM_UPDATE_APP`. **System OTA updates** controls PICO firmware
-over-the-air upgrades through `SFS_SYSTEM_UPDATE_OTA`. Each setting is optional
-and reports the value read back from TobService.
+**App updates** and **System OTA updates** under **USB & advanced** set PICO's
+update permission switches `SFS_SYSTEM_UPDATE_APP` and `SFS_SYSTEM_UPDATE_OTA`.
+On DEV-005 (PUI 5.15.7) they map to `persist.accept.systemupdates.app` and
+`persist.accept.systemupdates.ota`. Whether turning a switch off blocks an
+actual app or OTA update has not been verified. Each setting is optional and
+reports the value read back from TobService.
 
 **IPD** under **Basic settings** has a slider from 62 to 72 mm in 0.5 mm
 increments on PICO 4 Ultra Enterprise. The server and client enforce these
