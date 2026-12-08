@@ -1456,8 +1456,8 @@ Android 14): **nothing restarts the client** — `pbsAppKeepAlive` does not surv
 replacement and `MY_PACKAGE_REPLACED` is never delivered, even to an enabled receiver of a
 non-stopped package. A device reboot recovers fully unattended (`BootReceiver` gets both
 `com.pvr.tobservice.SERVICE_AUTO_BOOT` and `BOOT_COMPLETED`), but the scheduled power
-cycle that was to force that reboot turned out to be dead on current firmware: the PICO
-timing APIs fail with `-1` because the firmware's SELinux policy denies the poweroffalarm
+cycle failed on the tested A9210 running PUI 5.15.5. The date-based, five-argument
+startup and shutdown calls returned `-1` because the firmware's SELinux policy denies the poweroffalarm
 app access to the Qualcomm RTC alarm HAL (`avc: denied { find }` for
 `vendor.qti.hardware.alarm.IAlarm`, `permissive=0`) — a platform decision no app code can
 change. (Also measured: the timing APIs resolve `com.google.gson.JsonObject` internally,

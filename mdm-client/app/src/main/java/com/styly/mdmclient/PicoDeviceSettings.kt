@@ -45,12 +45,34 @@ internal data class PicoShutdownSchedule(
         }
 
         fun read(service: IToBServiceProxy): PicoShutdownSchedule {
-            val state = JSONObject(service.pbsGetTimingShutDownStatusTwo(0))
-            if (!state.getBoolean("open")) return PicoShutdownSchedule(false)
-            val (hour, minute) = state.getString("time").split(':', limit = 2)
-            return PicoShutdownSchedule(true, hour.toInt(), minute.toInt(), state.getInt("repeatMode"))
+            return parsePicoShutdownScheduleStatus(service.pbsGetTimingShutDownStatusTwo(0))
         }
     }
+}
+
+/** Parses the status payload returned by `pbsGetTimingShutDownStatusTwo`. */
+internal fun parsePicoShutdownScheduleStatus(raw: String): PicoShutdownSchedule {
+    val state = JSONObject(raw)
+    val enabled = when (state.get("open")) {
+        0, 0L -> false
+        1, 1L -> true
+        else -> state.getBoolean("open")
+    }
+    if (!enabled) return PicoShutdownSchedule(false)
+
+    val fields = state.getString("time").split(':')
+    require(fields.size in 2..3) { "Shutdown status time must use HH:mm or HH:mm:ss" }
+    fun timeField(value: String, maximum: Int): Int {
+        require(value.length in 1..2 && value.all { it in '0'..'9' })
+        return value.toInt().also { require(it in 0..maximum) }
+    }
+    val hour = timeField(fields[0], 23)
+    val minute = timeField(fields[1], 59)
+    if (fields.size == 3) timeField(fields[2], 59)
+    // Keep numeric-string compatibility from getInt while rejecting fractional values.
+    val repeat = state.get("repeatMode").toString().toInt()
+    require(repeat in 0..127) { "Shutdown status repeatMode must be in 0..127" }
+    return PicoShutdownSchedule(true, hour, minute, repeat)
 }
 
 internal fun settingOutcome(

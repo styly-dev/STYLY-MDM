@@ -43,6 +43,13 @@ object PowerCycleTimers {
      */
     enum class ArmOutcome { ARMED, REFUSED_SAFE, REFUSED_UNSAFE, REFUSED_SHUTDOWN_SCHEDULE }
 
+    internal fun shutdownScheduleGuard(schedule: PicoShutdownSchedule?): ArmOutcome? =
+        if (schedule == null || (schedule.enabled && schedule.repeat > 0)) {
+            ArmOutcome.REFUSED_SHUTDOWN_SCHEDULE
+        } else {
+            null
+        }
+
     /** Whether a single close pass confirmed each timer closed (returned 0, no throw). */
     data class CloseResult(val shutdownClosed: Boolean, val startupClosed: Boolean)
 
@@ -62,11 +69,10 @@ object PowerCycleTimers {
         if (supportsPico4UltraEnterpriseSettings()) {
             // The recurring policy and this fallback share the PICO close API.
             // Do not replace an operator's schedule or close it during recovery.
-            val recurring = runCatching { PicoShutdownSchedule.read(proxy) }
-                .getOrNull()?.let { it.enabled && it.repeat > 0 }
-            if (recurring != false) {
+            val existingSchedule = runCatching { PicoShutdownSchedule.read(proxy) }.getOrNull()
+            shutdownScheduleGuard(existingSchedule)?.let { refusal ->
                 Log.w(TAG, "Power-cycle fallback requires an available shutdown timer")
-                return ArmOutcome.REFUSED_SHUTDOWN_SCHEDULE
+                return refusal
             }
         }
         val plan = PowerCycleSchedule.compute(Calendar.getInstance())
