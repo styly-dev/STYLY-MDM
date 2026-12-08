@@ -1,5 +1,8 @@
 package com.styly.mdmclient
 
+import android.content.ContextWrapper
+import android.os.DeadObjectException
+import com.pvr.tobservice.interfaces.IToBServiceProxy
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -13,6 +16,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.lang.reflect.Proxy
 
 class ConfigurationPackageControllerTest {
     @get:Rule val temporary = TemporaryFolder()
@@ -632,7 +636,7 @@ class ConfigurationPackageControllerTest {
     @Test
     fun `failed safety zone setup blocks map work and preserves unrelated settings`() {
         val packages = PackageHarness()
-        packages.safetySetupResult = settingOutcome("failed", false, "WRITE_FAILED")
+        packages.safetySetup = { settingOutcome("failed", false, "WRITE_FAILED") }
         packages.receiveAndRunWorkers(mapPackagePayload())
 
         val results = checkNotNull(packages.attempt()).results
@@ -644,6 +648,35 @@ class ConfigurationPackageControllerTest {
         assertEquals("WRITE_FAILED", results.getJSONObject("securityZone").getString("reason"))
         assertEquals("applied", results.getJSONObject("brightness").getString("status"))
         assertFalse("lbeMode" in packages.scalarWrites.currentValues)
+    }
+
+    @Test
+    fun `safety zone Binder death before its disconnect notification waits for a fresh SDK`() {
+        for (afterImport in listOf(false, true)) {
+            val packages = PackageHarness()
+            val sdk = IToBServiceProxy::class.java
+            val deadService = Proxy.newProxyInstance(sdk.classLoader, arrayOf(sdk)) { _, _, _ ->
+                throw DeadObjectException()
+            } as IToBServiceProxy
+            // A synchronous write can reach the service before the binder signals failure.
+            val settings = PicoDeviceSettings(ContextWrapper(null), deadService, readSwitchStatus = { 0 })
+            if (afterImport) packages.safetyReadFailure = DeadObjectException()
+            else packages.safetySetup = settings::enableSafetyZoneForLbe
+
+            packages.receiveAndRunWorkers(mapPackagePayload())
+            assertEquals("interrupted", packages.attempt()?.status)
+            assertEquals(if (afterImport) 1 else 0, packages.mapImportCount)
+            assertEquals(0, packages.scalarWrites.writeCount("brightness"))
+
+            packages.safetySetup = null
+            packages.safetyReadFailure = null
+            packages.safetyZoneEnabled = true
+            packages.enableSdk()
+            val results = checkNotNull(packages.attempt()).results
+            assertEquals("MAP_ACTIVE_VERIFIED", results.getJSONObject("lbeMap").getString("reason"))
+            assertEquals("applied", results.getJSONObject("brightness").getString("status"))
+            assertEquals(if (afterImport) 1 else 0, packages.safetyWriteCount)
+        }
     }
 
     @Test
@@ -2164,6 +2197,175 @@ class ConfigurationPackageControllerTest {
     }
 
     @Test
+    fun `an interrupted explicit scalar reapply resumes without redelivery or duplicate writes`() {
+        val packages = PackageHarness(installedHomeApps = mutableSetOf(HOME_APP))
+        val policy = scalarPackagePayload().apply {
+            getJSONObject("settings").put("ipd", 63.5).put("startupApp", HOME_APP)
+        }
+        packages.receiveAndRunWorkers(policy)
+        assertEquals("complete", packages.attempt()?.status)
+
+        packages.scalarDisconnectAfterKey = "startupApp"
+        var reapplyStarted = false
+        packages.controller.reapply(checkNotNull(packages.attempt()).version) { reapplyStarted = it }
+        packages.worker.runAll()
+
+        assertTrue(reapplyStarted)
+        val interrupted = checkNotNull(packages.attempt())
+        assertEquals("interrupted", interrupted.status)
+        assertEquals("applied", interrupted.results.getJSONObject("brightness").getString("status"))
+        assertEquals(60, interrupted.results.getJSONObject("brightness").getInt("value"))
+        assertEquals("applied", interrupted.results.getJSONObject("ipd").getString("status"))
+        assertEquals("ACCEPTED_UNVERIFIED", interrupted.results.getJSONObject("ipd").getString("reason"))
+        assertFalse(interrupted.results.has("startupApp"))
+        assertEquals(2, packages.scalarWrites.writeCount("brightness"))
+        assertEquals(2, packages.scalarWrites.writeCount("ipd"))
+        assertEquals(2, packages.scalarWrites.writeCount("startupApp"))
+        assertTrue(packages.scalarWrites.overwriteModes.last())
+
+        packages.enableSdk()
+
+        val resumed = checkNotNull(packages.attempt())
+        assertEquals("complete", resumed.status)
+        assertEquals(60, resumed.results.getJSONObject("brightness").getInt("value"))
+        assertEquals("ACCEPTED_UNVERIFIED", resumed.results.getJSONObject("ipd").getString("reason"))
+        assertEquals("applied", resumed.results.getJSONObject("startupApp").getString("status"))
+        assertEquals(2, packages.scalarWrites.writeCount("brightness"))
+        assertEquals(2, packages.scalarWrites.writeCount("ipd"))
+        assertEquals(3, packages.scalarWrites.writeCount("startupApp"))
+        assertEquals(setOf("brightness"), packages.scalarWrites.previouslyWrittenCalls.last())
+        assertTrue(packages.scalarWrites.overwriteModes.last())
+        assertEquals(63.5, (packages.scalarWrites.currentValues["ipd"] as Number).toDouble(), 0.0)
+    }
+
+    @Test
+    fun `rebind checks an unconfirmed overwrite and still writes the remaining settings`() {
+        val packages = PackageHarness()
+        val policy = scalarPackagePayload().apply { getJSONObject("settings").put("ipd", 64.0).put("startupApp", "") }
+        packages.receiveAndRunWorkers(policy)
+        packages.scalarDisconnectAfterKey = "brightness"
+        // The SDK has not delivered its disconnected callback yet.
+        packages.scalarWrites.onBindingLost = { packages.scalarDisconnectAfterKey = null }
+        packages.controller.reapply(checkNotNull(packages.attempt()).version) { assertTrue(it) }
+        packages.worker.runAll()
+        assertFalse(checkNotNull(packages.attempt()).results.has("brightness"))
+        assertEquals(2, packages.scalarWrites.writeCount("brightness"))
+        assertEquals(1, packages.scalarWrites.writeCount("ipd"))
+
+        packages.controller.onHomePackageChanged("")
+        packages.controller.onSdkReady(true) { false }
+        packages.worker.runAll()
+        assertEquals("interrupted", packages.attempt()?.status)
+        packages.enableSdk()
+        assertEquals("complete", packages.attempt()?.status)
+        assertEquals(2, packages.scalarWrites.writeCount("brightness"))
+        assertEquals(2, packages.scalarWrites.writeCount("ipd"))
+    }
+
+    @Test
+    fun `an interrupted scalar phase reuses the verified map after SDK rebind`() {
+        val packages = PackageHarness()
+        packages.scalarDisconnectAfterKey = "brightness"
+
+        packages.receiveAndRunWorkers(mapPackagePayload())
+
+        val interrupted = checkNotNull(packages.attempt())
+        assertEquals("interrupted", interrupted.status)
+        assertEquals("MAP_ACTIVE_VERIFIED", interrupted.results.getJSONObject("lbeMap").getString("reason"))
+        assertEquals(1, packages.mapDownloadCount)
+        assertEquals(1, packages.mapImportCount)
+
+        packages.enableSdk()
+
+        val resumed = checkNotNull(packages.attempt())
+        assertEquals("complete", resumed.status)
+        assertEquals("MAP_ACTIVE_VERIFIED", resumed.results.getJSONObject("lbeMap").getString("reason"))
+        assertEquals(1, packages.mapDownloadCount)
+        assertEquals(1, packages.mapImportCount)
+        assertEquals(1, packages.scalarWrites.writeCount("brightness"))
+    }
+
+    @Test
+    fun `a new Retry during scalar recovery also retries a failed map`() {
+        val packages = PackageHarness()
+        val policy = mapPackagePayload()
+        packages.mapDownloadFailure = RetryableMapDownloadException("Temporary download failure")
+        packages.scalarDisconnectAfterKey = "brightness"
+        packages.receiveAndRunWorkers(policy)
+        assertEquals("interrupted", packages.attempt()?.status)
+        assertEquals("failed", packages.attempt()?.results?.getJSONObject("lbeMap")?.getString("status"))
+
+        packages.mapDownloadFailure = null
+        packages.receiveAndRunWorkers(JSONObject(policy.toString()).put("retry_id", RETRY_ID))
+        packages.enableSdk()
+        assertEquals("MAP_ACTIVE_VERIFIED", packages.attempt()?.results?.getJSONObject("lbeMap")?.getString("reason"))
+        assertEquals(setOf(RETRY_ID), packages.attempt()?.retryIds)
+        assertEquals(1, packages.scalarWrites.writeCount("brightness"))
+    }
+
+    @Test
+    fun `a failed rebind claim keeps accepted IPD for the next Retry`() {
+        val packages = PackageHarness()
+        val policy = scalarPackagePayload().apply { getJSONObject("settings").put("ipd", 64.0).put("startupApp", "") }
+        packages.scalarDisconnectAfterKey = "startupApp"
+        packages.receiveAndRunWorkers(policy)
+        packages.journalWriteToFail = packages.journalWriteCalls + 1
+        packages.enableSdk()
+
+        val results = checkNotNull(packages.controller.resultSnapshot()).getJSONObject("results")
+        assertEquals("ACCEPTED_UNVERIFIED", results.getJSONObject("ipd").getString("reason"))
+        assertEquals("STORAGE_ERROR", results.getJSONObject("startupApp").getString("reason"))
+        packages.receiveAndRunWorkers(JSONObject(policy.toString()).put("retry_id", RETRY_ID))
+        assertEquals("complete", packages.attempt()?.status)
+        assertEquals(1, packages.scalarWrites.writeCount("ipd"))
+    }
+
+    @Test
+    fun `release while a scalar batch waits for SDK rebind prevents automatic resume`() {
+        val packages = PackageHarness(installedHomeApps = mutableSetOf(HOME_APP))
+        val policy = scalarPackagePayload().apply {
+            getJSONObject("settings").put("ipd", 63.5).put("startupApp", HOME_APP)
+        }
+        packages.scalarDisconnectAfterKey = "startupApp"
+        packages.receiveAndRunWorkers(policy)
+        val writesBeforeRelease = packages.scalarWrites.count
+        assertEquals("interrupted", packages.attempt()?.status)
+
+        packages.receive(noPackagePayload())
+        packages.wifi.worker.runAll()
+        packages.worker.runAll()
+        packages.enableSdk()
+
+        assertEquals(writesBeforeRelease, packages.scalarWrites.count)
+        assertNull(packages.controller.resultSnapshot())
+        assertNull(packages.controller.screenSnapshot()?.version)
+    }
+
+    @Test
+    fun `a replacement package supersedes an interrupted scalar batch before SDK rebind`() {
+        val packages = PackageHarness(installedHomeApps = mutableSetOf(HOME_APP))
+        val interruptedPolicy = scalarPackagePayload().apply {
+            getJSONObject("settings").put("ipd", 63.5).put("startupApp", HOME_APP)
+        }
+        packages.scalarDisconnectAfterKey = "startupApp"
+        packages.receiveAndRunWorkers(interruptedPolicy)
+
+        val replacement = scalarPackagePayload().apply {
+            put("package_id", PACKAGE_ID_2)
+            put("revision", REVISION_2)
+            getJSONObject("settings").put("brightness", 72)
+        }
+        packages.receiveAndRunWorkers(replacement)
+        packages.enableSdk()
+
+        assertEquals(ConfigurationVersion(PACKAGE_ID_2, REVISION_2), packages.attempt()?.version)
+        assertEquals(72, packages.attempt()?.results?.getJSONObject("brightness")?.getInt("value"))
+        assertEquals(2, packages.scalarWrites.writeCount("brightness"))
+        assertEquals(1, packages.scalarWrites.writeCount("ipd"))
+        assertEquals(1, packages.scalarWrites.writeCount("startupApp"))
+    }
+
+    @Test
     fun `a Retry joining the initial delivery before SDK readiness claims one automatic apply`() {
         val packages = PackageHarness(deferSdk = true)
         val policy = scalarPackagePayload()
@@ -2647,7 +2849,8 @@ class ConfigurationPackageControllerTest {
         var importChangesActiveMap = true
         var safetyZoneEnabled = false
         var turnSafetyZoneOffOnImport = false
-        var safetySetupResult: JSONObject? = null
+        var safetySetup: ((() -> Boolean) -> JSONObject)? = null
+        var safetyReadFailure: Exception? = null
         var safetyEnableCount = 0
         var safetyWriteCount = 0
         var safetyReadCount = 0
@@ -2663,6 +2866,7 @@ class ConfigurationPackageControllerTest {
         var journalWriteToFail = 0
         var journalWriteCalls = 0
             private set
+        var scalarDisconnectAfterKey: String? = null
         val controller = ConfigurationPackageController(
             ConfigurationPackageDependencies(
                 worker = worker,
@@ -2706,15 +2910,12 @@ class ConfigurationPackageControllerTest {
                 },
                 scalarWriter = {
                     val generation = scalarGeneration
-                    { values, overwrite ->
+                    { values, overwrite, previouslyWritten ->
                         if (generation == scalarGeneration) {
-                            scalarWrites.apply(values, overwrite)
+                            scalarWrites.apply(values, overwrite, previouslyWritten, scalarDisconnectAfterKey)
                         } else {
-                            JSONObject().apply {
-                                for (key in values.keys()) {
-                                    put(key, settingOutcome("failed", reason = "READ_FAILED"))
-                                }
-                            }
+                            throw ScalarBindingLost(JSONObject(), previouslyWritten,
+                                IllegalStateException("The SDK binding is no longer current"))
                         }
                     }
                 },
@@ -2760,7 +2961,7 @@ class ConfigurationPackageControllerTest {
                     safetyEnableCount++
                     lbeEvents += "enable-safety"
                     check(isCurrent())
-                    val requested = safetySetupResult
+                    val requested = safetySetup?.invoke(isCurrent)
                     if (requested != null) {
                         if (requested.optString("status") == "applied" && requested.opt("value") == true && !safetyZoneEnabled) {
                             safetyWriteCount++
@@ -2776,6 +2977,7 @@ class ConfigurationPackageControllerTest {
                 readLbeSafetyZone = {
                     safetyReadCount++
                     lbeEvents += "read-safety"
+                    safetyReadFailure?.let { throw it }
                     safetyZoneEnabled
                 },
                 cancelLbeMapTransfer = { keepVersion -> cancelledLbeMapVersions += keepVersion },
@@ -2791,9 +2993,20 @@ class ConfigurationPackageControllerTest {
             wifi.controller,
         )
 
-        init { if (!deferSdk) enableSdk() }
+        init {
+            scalarWrites.onBindingLost = {
+                scalarDisconnectAfterKey = null
+                scalarGeneration++
+                controller.onSdkReady(false)
+            }
+            if (!deferSdk) enableSdk()
+        }
 
-        fun enableSdk() { controller.onSdkReady(true); worker.runAll() }
+        fun enableSdk() {
+            scalarGeneration++
+            controller.onSdkReady(true)
+            worker.runAll()
+        }
 
         fun receive(payload: JSONObject) {
             controller.receive(payload, supportsApply = true, isCurrent = { true })
@@ -2855,24 +3068,40 @@ class ConfigurationPackageControllerTest {
             private set
         var failNext = false
         val calls = mutableListOf<Set<String>>()
+        val previouslyWrittenCalls = mutableListOf<Set<String>>()
         val overwriteModes = mutableListOf<Boolean>()
         val currentValues = mutableMapOf<String, Any>()
         val mutations = mutableListOf<Set<String>>()
+        var onBindingLost: (() -> Unit)? = null
 
-        fun apply(values: JSONObject, overwrite: Boolean): JSONObject {
+        fun apply(
+            values: JSONObject,
+            overwrite: Boolean,
+            previouslyWritten: Set<String> = emptySet(),
+            disconnectAfterKey: String? = null,
+        ): JSONObject {
             count++
             if (failNext) {
                 failNext = false
                 throw IllegalStateException("scalar writer failed during application")
             }
-            val keys = values.keys().asSequence().toSet()
-            calls.add(keys)
+            val keys = values.keys().asSequence().sortedBy { key ->
+                when (key) {
+                    "ipd" -> 1
+                    "startupApp" -> 2
+                    else -> 0
+                }
+            }.toList()
+            calls.add(keys.toSet())
+            previouslyWrittenCalls.add(previouslyWritten)
             overwriteModes.add(overwrite)
             val changed = mutableSetOf<String>()
             mutations.add(changed)
-            return JSONObject().apply {
-                for (key in keys) {
-                    val outcome = if (key in failedKeys) settingOutcome("failed", reason = "UPDATE_FAILED")
+            val results = JSONObject()
+            val attempted = mutableSetOf<String>()
+            for (key in keys) {
+                val target = values.get(key)
+                val outcome = if (key in failedKeys) settingOutcome("failed", reason = "UPDATE_FAILED")
                     else if (key == "startupApp") applyPicoLauncher(values.opt(key) as? String, { packageName ->
                         when {
                             packageName in disabledHomeApps -> false
@@ -2885,17 +3114,23 @@ class ConfigurationPackageControllerTest {
                         0
                     }
                     else {
-                        val requested = values.get(key)
-                        if (key == "ipd" || (overwrite && key != "lbeMode") || currentValues[key] != requested) {
-                            currentValues[key] = requested
+                        if (key == "ipd" || (overwrite && key != "lbeMode" && key !in previouslyWritten) || currentValues[key] != target) {
+                            currentValues[key] = target
                             changed.add(key)
                         }
                         settingOutcome("applied", currentValues.getValue(key), "ACCEPTED_UNVERIFIED".takeIf { key == "ipd" })
                     }
-                    put(key, outcome)
+                if (key in changed && key != "ipd" && key != "startupApp") attempted.add(key)
+                if (key == disconnectAfterKey) {
+                    onBindingLost?.invoke()
+                    throw ScalarBindingLost(results, attempted, IllegalStateException("TobService binder disconnected"))
                 }
+                results.put(key, outcome)
             }
+            return results
         }
+
+        fun writeCount(key: String): Int = mutations.count { key in it }
     }
 
     companion object {

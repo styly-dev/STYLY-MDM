@@ -1,12 +1,14 @@
 package com.styly.mdmclient
 
 import android.content.ContextWrapper
+import android.os.DeadObjectException
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_ALLOW_RESET_BOUNDARY
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_BOUNDARY_CONFIRMATION_SCREEN
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_NAVGATION_SWITCH
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_SECURITY_ZONE_PERMANENTLY
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_SYSTEM_UPDATE_APP
 import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum.SFS_SYSTEM_UPDATE_OTA
+import com.pvr.tobservice.enums.PBS_SystemFunctionSwitchEnum
 import com.pvr.tobservice.enums.PBS_SwitchEnum.S_OFF
 import com.pvr.tobservice.enums.PBS_SwitchEnum.S_ON
 import com.pvr.tobservice.interfaces.IIntCallback
@@ -23,6 +25,186 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PicoDeviceSettingsTest {
+    @Test
+    fun `a dead SDK binder stops later scalar writes and the next binding reads before retry`() {
+        val switches = mutableMapOf<PBS_SystemFunctionSwitchEnum, Boolean>()
+        val writes = mutableListOf<PBS_SystemFunctionSwitchEnum>()
+        var disconnect = true
+        val sdk = IToBServiceProxy::class.java
+        val service = Proxy.newProxyInstance(sdk.classLoader, arrayOf(sdk)) { _, method, args ->
+            when (method.name) {
+                "pbsSwitchSystemFunction" -> {
+                    val key = args[0] as PBS_SystemFunctionSwitchEnum
+                    writes += key
+                    switches[key] = args[1] == S_ON
+                    if (disconnect) throw DeadObjectException()
+                    null
+                }
+                else -> error("Unexpected TobService call: ${method.name}")
+            }
+        } as IToBServiceProxy
+        val values = JSONObject().put("showDock", true).put("boundaryConfirmation", false)
+
+        fun settings() = PicoDeviceSettings(
+            ContextWrapper(null), service,
+            lbeMode = PicoLbeMode({ "0" }, { false }),
+            readSwitchStatus = { key -> if (switches[key] == true) 1 else 0 },
+        )
+
+        val lost = assertThrows(ScalarBindingLost::class.java) { settings().apply(values, overwrite = false) }
+        assertEquals(setOf("showDock"), lost.attemptedWrites)
+        assertFalse(lost.results.has("showDock"))
+        assertEquals(listOf(SFS_NAVGATION_SWITCH), writes)
+
+        disconnect = false
+        settings().apply(values, overwrite = true, previouslyWritten = lost.attemptedWrites)
+        assertEquals(listOf(SFS_NAVGATION_SWITCH, SFS_BOUNDARY_CONFIRMATION_SCREEN), writes)
+    }
+
+    @Test
+    fun `ordinary scalar errors still report per setting and allow later writes`() {
+        var launcherCalls = 0
+        val sdk = IToBServiceProxy::class.java
+        val service = Proxy.newProxyInstance(sdk.classLoader, arrayOf(sdk)) { _, method, args ->
+            when (method.name) {
+                "setLauncher" -> { launcherCalls++; 0 }
+                else -> error("Unexpected TobService call: ${method.name}")
+            }
+        } as IToBServiceProxy
+        val lbe = PicoLbeMode({ "0" }) { throw IllegalStateException("ordinary write failure") }
+        val settings = PicoDeviceSettings(
+            ContextWrapper(null), service, lbe,
+        )
+
+        val results = settings.apply(JSONObject().put("lbeMode", true).put("startupApp", ""), overwrite = false)
+
+        assertEquals("failed", results.getJSONObject("lbeMode").getString("status"))
+        assertEquals("WRITE_FAILED", results.getJSONObject("lbeMode").getString("reason"))
+        assertEquals("applied", results.getJSONObject("startupApp").getString("status"))
+        assertEquals(1, launcherCalls)
+    }
+
+    @Test
+    fun `an expired binding stops after a write that returned normally`() {
+        val switches = mutableMapOf<PBS_SystemFunctionSwitchEnum, Boolean>()
+        val writes = mutableListOf<PBS_SystemFunctionSwitchEnum>()
+        var bindingCurrent = true
+        val sdk = IToBServiceProxy::class.java
+        val service = Proxy.newProxyInstance(sdk.classLoader, arrayOf(sdk)) { _, method, args ->
+            when (method.name) {
+                "pbsSwitchSystemFunction" -> {
+                    val key = args[0] as PBS_SystemFunctionSwitchEnum
+                    writes += key
+                    switches[key] = args[1] == S_ON
+                    bindingCurrent = false
+                    null
+                }
+                else -> error("Unexpected TobService call: ${method.name}")
+            }
+        } as IToBServiceProxy
+        val settings = PicoDeviceSettings(
+            ContextWrapper(null), service,
+            lbeMode = PicoLbeMode({ "0" }, { false }),
+            readSwitchStatus = { key -> if (switches[key] == true) 1 else 0 },
+            bindingIsCurrent = { bindingCurrent },
+        )
+
+        val lost = assertThrows(ScalarBindingLost::class.java) {
+            settings.apply(JSONObject().put("showDock", true).put("boundaryConfirmation", true), overwrite = false)
+        }
+
+        assertEquals(setOf("showDock"), lost.attemptedWrites)
+        assertFalse(lost.results.has("showDock"))
+        assertEquals(listOf(SFS_NAVGATION_SWITCH), writes)
+    }
+
+    @Test
+    fun `an accepted IPD callback is retained when a wrapped binder failure follows`() {
+        var ipdCalls = 0
+        var launcherCalls = 0
+        val sdk = IToBServiceProxy::class.java
+        val service = Proxy.newProxyInstance(sdk.classLoader, arrayOf(sdk)) { _, method, args ->
+            when (method.name) {
+                "pbsSetIPD" -> {
+                    ipdCalls++
+                    @Suppress("UNCHECKED_CAST")
+                    (args[1] as Consumer<Int>).accept(0)
+                    throw IllegalStateException("SDK wrapper", DeadObjectException())
+                }
+                "setLauncher" -> { launcherCalls++; 0 }
+                else -> error("Unexpected TobService call: ${method.name}")
+            }
+        } as IToBServiceProxy
+        val request = JSONObject().put("ipd", 62.5).put("startupApp", "")
+
+        val lost = assertThrows(ScalarBindingLost::class.java) {
+            PicoDeviceSettings(ContextWrapper(null), service).apply(request, overwrite = false)
+        }
+
+        assertEquals(1, ipdCalls)
+        assertEquals(0, launcherCalls)
+        assertEquals("applied", lost.results.getJSONObject("ipd").getString("status"))
+        assertEquals("ACCEPTED_UNVERIFIED", lost.results.getJSONObject("ipd").getString("reason"))
+        assertFalse(lost.results.has("startupApp"))
+    }
+
+    @Test
+    fun `an IPD timeout after its SDK binding expires is left unresolved`() {
+        var bindingCurrent = true
+        var ipdCalls = 0
+        val sdk = IToBServiceProxy::class.java
+        val service = Proxy.newProxyInstance(sdk.classLoader, arrayOf(sdk)) { _, method, _ ->
+            if (method.name == "pbsSetIPD") {
+                ipdCalls++
+                bindingCurrent = false
+                throw TimeoutException("IPD callback did not arrive")
+            } else {
+                error("Unexpected TobService call: ${method.name}")
+            }
+        } as IToBServiceProxy
+
+        val lost = assertThrows(ScalarBindingLost::class.java) {
+            PicoDeviceSettings(
+                ContextWrapper(null), service,
+                bindingIsCurrent = { bindingCurrent },
+            ).apply(JSONObject().put("ipd", 62.5), overwrite = false)
+        }
+
+        assertEquals(1, ipdCalls)
+        assertFalse(lost.results.has("ipd"))
+    }
+
+    @Test
+    fun `an accepted IPD callback is retained when the binding expires on return`() {
+        var bindingCurrent = true
+        var launcherCalls = 0
+        val sdk = IToBServiceProxy::class.java
+        val service = Proxy.newProxyInstance(sdk.classLoader, arrayOf(sdk)) { _, method, args ->
+            when (method.name) {
+                "pbsSetIPD" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    (args[1] as Consumer<Int>).accept(0)
+                    bindingCurrent = false
+                    null
+                }
+                "setLauncher" -> { launcherCalls++; 0 }
+                else -> error("Unexpected TobService call: ${method.name}")
+            }
+        } as IToBServiceProxy
+
+        val lost = assertThrows(ScalarBindingLost::class.java) {
+            PicoDeviceSettings(
+                ContextWrapper(null), service,
+                bindingIsCurrent = { bindingCurrent },
+            ).apply(JSONObject().put("ipd", 62.5).put("startupApp", ""), overwrite = false)
+        }
+
+        assertEquals(0, launcherCalls)
+        assertEquals("applied", lost.results.getJSONObject("ipd").getString("status"))
+        assertEquals("ACCEPTED_UNVERIFIED", lost.results.getJSONObject("ipd").getString("reason"))
+        assertFalse(lost.results.has("startupApp"))
+    }
+
     @Test
     fun `dock visibility maps to the PICO navigation bar switch`() {
         assertEquals(SFS_NAVGATION_SWITCH, PicoDeviceSettings.switches["showDock"])

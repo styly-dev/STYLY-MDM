@@ -203,6 +203,13 @@ Failed or interrupted attempts wait for Retry when the same active deployment
 is delivered again in the same OS boot. An explicit Retry token is used once and survives a socket
 replacement for the same assignment.
 
+If the SDK connection dies during scalar settings, the client records completed
+results and waits for TobService to reconnect. It resumes the current assignment
+automatically, reads back writes that may have reached the headset, and retains
+any accepted IPD result. A release or replacement cancels the pending work.
+After a client process restart in the same boot, use Retry or **Reapply settings**
+to resume an interrupted attempt.
+
 - **New deployment:** the client reads every managed setting and records fresh
   results for the new revision. It writes and reads back settings that differ.
   Wi-Fi checks the saved profiles and auto-join flags on the headset. When

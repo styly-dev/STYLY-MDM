@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.DeadObjectException
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -137,6 +138,28 @@ internal fun settingsFailureOutcome(failure: Throwable, fallback: String): JSONO
     return settingOutcome(if (reason == "UNSUPPORTED") "unsupported" else "failed", reason = reason)
 }
 
+internal class ScalarBindingLost(
+    val results: JSONObject,
+    val attemptedWrites: Set<String>,
+    cause: Throwable,
+) : Exception("TobService disconnected while applying package settings", cause)
+
+private fun Throwable.hasDeadObjectCause(): Boolean {
+    val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
+    var failure: Throwable? = this
+    while (failure != null && seen.add(failure)) {
+        if (failure is DeadObjectException) return true
+        failure = failure.cause
+    }
+    return false
+}
+
+internal fun safetyZoneFailureOutcome(failure: Throwable, fallback: String): JSONObject {
+    // Map acquisition has its own rebind path. Safety zone is re-read before each write.
+    if (failure.hasDeadObjectCause()) throw ScalarBindingLost(JSONObject(), emptySet(), failure)
+    return settingsFailureOutcome(failure, fallback)
+}
+
 internal fun applyPicoLauncher(
     packageName: String?,
     appEnabled: (String) -> Boolean?,
@@ -161,9 +184,11 @@ internal fun applyPicoLauncher(
             -2 -> settingOutcome("unsupported", reason = "UNSUPPORTED")
             else -> settingOutcome("failed", reason = "WRITE_FAILED")
         }
-    } catch (_: LinkageError) {
+    } catch (failure: LinkageError) {
+        if (failure.hasDeadObjectCause()) throw failure
         settingOutcome("unsupported", reason = "UNSUPPORTED")
     } catch (failure: Exception) {
+        if (failure.hasDeadObjectCause()) throw failure
         settingsFailureOutcome(failure, "WRITE_FAILED")
     }
 }
@@ -236,6 +261,7 @@ internal class PicoDeviceSettings(
     private val readSwitchStatus: (PBS_SystemFunctionSwitchEnum) -> Int = { key ->
         awaitCallback { service.pbsGetSwitchSystemFunctionStatus(key, it, 0) }
     },
+    private val bindingIsCurrent: () -> Boolean = { true },
     private val nowElapsed: () -> Long = SystemClock::elapsedRealtime,
 ) {
     companion object {
@@ -269,51 +295,77 @@ internal class PicoDeviceSettings(
     fun apply(
         values: JSONObject,
         overwrite: Boolean,
+        previouslyWritten: Set<String> = emptySet(),
     ): JSONObject {
         val results = JSONObject()
         val written = linkedMapOf<String, Any>()
+        val attemptedWrites = mutableSetOf<String>()
+
+        fun throwIfBindingLost(failure: Throwable? = null) {
+            if (failure is ScalarBindingLost) throw failure
+            if (failure?.hasDeadObjectCause() != true && bindingIsCurrent()) return
+            val cause = failure ?: IllegalStateException("TobService binding is no longer current")
+            throw ScalarBindingLost(results, attemptedWrites, cause)
+        }
 
         fun configure(key: String) {
             if (!values.has(key)) return
             var error = "READ_FAILED"
             try {
+                throwIfBindingLost()
                 val target = requested(key, values)
                 if (key == "ipd") {
-                    results.put(key, applyIpd(target as Double))
+                    applyIpd(target as Double) { results.put(key, it) }
+                    throwIfBindingLost()
                     return
                 }
                 val current = read(key)
+                throwIfBindingLost()
                 // Repeating the LBE switch can bring the PICO app to the foreground.
-                if ((overwrite && key != "lbeMode") || !matches(key, current, target)) {
+                if ((overwrite && key != "lbeMode" && key !in previouslyWritten) ||
+                    !matches(key, current, target)) {
                     error = "WRITE_FAILED"
+                    throwIfBindingLost()
+                    attemptedWrites += key
                     write(key, target)
+                    throwIfBindingLost()
                     // Dependent settings such as screen-off delay read the current
                     // sleep delay, so let the firmware finish each write.
                     if (key != "lbeMode" || target != true) awaitValue(key, target)
+                    throwIfBindingLost()
                 }
                 written[key] = target
             } catch (failure: LinkageError) {
+                throwIfBindingLost(failure)
                 results.put(key, settingsFailureOutcome(failure, error))
             } catch (failure: Exception) {
+                throwIfBindingLost(failure)
                 results.put(key, settingsFailureOutcome(failure, error))
             }
         }
 
         fun verify(key: String, target: Any): JSONObject = try {
+            throwIfBindingLost()
             if (key == "lbeMode" && target == true) {
                 val stable = awaitStableAvailability(isAvailable = lbeMode::isEnabled, nowElapsed = nowElapsed)
                 val actual = lbeMode.isEnabled()
-                if (stable && actual) settingOutcome("applied", true)
+                val result = if (stable && actual) settingOutcome("applied", true)
                 else settingOutcome("failed", actual, "READBACK_MISMATCH")
+                throwIfBindingLost()
+                result
             } else {
                 val actual = read(key)
                 val value = if (actual is PicoShutdownSchedule) actual.toJson() else actual
-                if (matches(key, actual, target)) settingOutcome("applied", value)
+                val result = if (matches(key, actual, target)) settingOutcome("applied", value)
                 else settingOutcome("failed", value, "READBACK_MISMATCH")
+                throwIfBindingLost()
+                result
             }
         } catch (failure: LinkageError) {
+            throwIfBindingLost(failure)
             settingsFailureOutcome(failure, "READ_FAILED")
         } catch (failure: Exception) {
+            throwIfBindingLost(failure)
             settingsFailureOutcome(failure, "READ_FAILED")
         }
 
@@ -341,9 +393,14 @@ internal class PicoDeviceSettings(
 
         // Increase sleep first when extending the window. If reducing it below
         // the current screen-off delay, reduce the screen-off delay first.
-        val screenFirst = values.has("sleepDelay") && values.has("screenOff") &&
-            runCatching { duration(values.getInt("sleepDelay")) < duration(readSleepDelay()) &&
-                duration(values.getInt("sleepDelay")) < duration(readScreenOffDelay()) }.getOrDefault(false)
+        throwIfBindingLost()
+        val screenFirst = values.has("sleepDelay") && values.has("screenOff") && try {
+            duration(values.getInt("sleepDelay")) < duration(readSleepDelay()) &&
+                duration(values.getInt("sleepDelay")) < duration(readScreenOffDelay())
+        } catch (failure: Throwable) {
+            throwIfBindingLost(failure)
+            false
+        }
         if (screenFirst) configure("screenOff")
         configure("sleepDelay")
         if (!screenFirst) configure("screenOff")
@@ -352,11 +409,23 @@ internal class PicoDeviceSettings(
         if (!stopLbeFirst) configure("lbeMode")
 
         if (values.has("startupApp")) {
-            results.put("startupApp", applyPicoLauncher(
-                values.opt("startupApp") as? String,
-                appEnabled = { packageName -> picoHomeAppEnabled(context, packageName) },
-                setLauncher = service::setLauncher,
-            ))
+            try {
+                throwIfBindingLost()
+                val outcome = applyPicoLauncher(
+                    values.opt("startupApp") as? String,
+                    appEnabled = { packageName -> picoHomeAppEnabled(context, packageName) },
+                    setLauncher = service::setLauncher,
+                )
+                if (outcome.optString("status") == "failed") throwIfBindingLost()
+                results.put("startupApp", outcome)
+                throwIfBindingLost()
+            } catch (failure: LinkageError) {
+                throwIfBindingLost(failure)
+                throw failure
+            } catch (failure: Exception) {
+                throwIfBindingLost(failure)
+                throw failure
+            }
         }
 
         for ((key, target) in written) results.put(key, verify(key, target))
@@ -442,17 +511,28 @@ internal class PicoDeviceSettings(
     private fun readSleepDelay(): Int = service.pbsPropertyGetSleepDelay(0).index
     private fun readScreenOffDelay(): Int = service.pbsPropertyGetScreenOffDelay(0).index
 
-    private fun applyIpd(target: Double): JSONObject = try {
-        val result = awaitIpdCallback { callback -> service.pbsSetIPD(target.toFloat(), callback) }
-        when (result) {
-            0 -> settingOutcome("applied", target, "ACCEPTED_UNVERIFIED")
-            -2 -> settingOutcome("unsupported", reason = "UNSUPPORTED")
-            else -> settingOutcome("failed", target, "WRITE_FAILED")
+    private fun applyIpd(target: Double, recordOutcome: (JSONObject) -> Unit) {
+        val callback = CompletableFuture<Int>()
+        fun recordCallback(code: Int) {
+            recordOutcome(when (code) {
+                0 -> settingOutcome("applied", target, "ACCEPTED_UNVERIFIED")
+                -2 -> settingOutcome("unsupported", reason = "UNSUPPORTED")
+                else -> settingOutcome("failed", target, "WRITE_FAILED")
+            })
         }
-    } catch (failure: Exception) {
-        settingsFailureOutcome(failure, "WRITE_FAILED")
-    } catch (failure: LinkageError) {
-        settingOutcome("unsupported", reason = "UNSUPPORTED")
+        try {
+            service.pbsSetIPD(target.toFloat(), Consumer { callback.complete(it) })
+            recordCallback(callback.get(15, TimeUnit.SECONDS))
+        } catch (failure: Throwable) {
+            if (failure !is Exception && failure !is LinkageError) throw failure
+            if (failure.hasDeadObjectCause() || !bindingIsCurrent()) {
+                // An acknowledgement can arrive before the setter reports a dead Binder.
+                if (callback.isDone) recordCallback(callback.get())
+                throw failure
+            }
+            if (failure is LinkageError) recordOutcome(settingOutcome("unsupported", reason = "UNSUPPORTED"))
+            else recordOutcome(settingsFailureOutcome(failure, "WRITE_FAILED"))
+        }
     }
 
     fun importLbeMap(path: String): LbeMapImportResult = try {
@@ -497,9 +577,9 @@ internal class PicoDeviceSettings(
         } catch (failure: StaleConfigurationException) {
             throw failure
         } catch (failure: LinkageError) {
-            settingsFailureOutcome(failure, failureReason)
+            safetyZoneFailureOutcome(failure, failureReason)
         } catch (failure: Exception) {
-            settingsFailureOutcome(failure, failureReason)
+            safetyZoneFailureOutcome(failure, failureReason)
         }
     }
 
@@ -513,12 +593,6 @@ internal class PicoDeviceSettings(
 
     fun writeTemporaryPlayBoundary(target: Boolean) {
         service.pbsSwitchSystemFunction(SFS_ALLOW_RESET_BOUNDARY, if (target) S_ON else S_OFF, 0)
-    }
-
-    private fun awaitIpdCallback(register: (Consumer<Int>) -> Unit): Int {
-        val result = CompletableFuture<Int>()
-        register(Consumer { value -> result.complete(value) })
-        return result.get(15, TimeUnit.SECONDS)
     }
 
     private fun awaitMapImportCallback(register: (IIntCallback) -> Unit): Int {

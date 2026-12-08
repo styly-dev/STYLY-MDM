@@ -31,7 +31,15 @@ internal data class ConfigurationVersion(val packageId: String, val revision: St
     }
 }
 
-internal data class ConfigurationResume(val overwriteScalars: Boolean, val checkExistingWifi: Boolean)
+internal typealias ScalarSettingsWriter = (values: JSONObject, overwrite: Boolean, previouslyWritten: Set<String>) -> JSONObject
+
+internal data class ScalarResume(val assignmentToken: Any, val attemptedWrites: Set<String>, val verifiedMapPath: String?)
+
+internal data class ConfigurationResume(
+    val overwriteScalars: Boolean,
+    val checkExistingWifi: Boolean,
+    val scalars: ScalarResume? = null,
+)
 
 internal data class ConfigurationAttempt(
     val version: ConfigurationVersion,
@@ -42,8 +50,7 @@ internal data class ConfigurationAttempt(
     val bootReapply: Boolean = false,
     val retryMapOnDelivery: Boolean = false,
     val boundaryWrite: BoundaryWrite = BoundaryWrite.FIRST_ASSIGNMENT,
-    // Only a live, superseded operation resumes automatically. A restored crash
-    // still requires Retry. Preserve the original write mode across an SDK rebind.
+    // Keep live recovery in memory. A same-boot process restart still requires Retry.
     val resume: ConfigurationResume? = null,
 ) {
     val waitingHomeAppPackage: String?
@@ -197,7 +204,7 @@ internal data class ConfigurationPackageDependencies(
     val writeJournal: (String) -> Boolean,
     val readLastPolicy: () -> String?,
     val writePolicy: (lastPolicy: String, journal: String?) -> Boolean,
-    val scalarWriter: () -> ((JSONObject, Boolean) -> JSONObject)?,
+    val scalarWriter: (bindingIsCurrent: () -> Boolean) -> ScalarSettingsWriter?,
     val homeAppEnabled: (String) -> Boolean?,
     val logJournalError: (String) -> Unit = {},
     val onApplied: (bootReapply: Boolean, isCurrent: () -> Boolean) -> Unit = { _, _ -> },
@@ -519,7 +526,7 @@ internal class ConfigurationPackageController(
             val selected = assignment
             val policy = selected?.policy
             val started = if (journalLoaded && selected != null && policy?.version == expected && canReapply(policy)) {
-                val applyScalars = dependencies.scalarWriter()
+                val applyScalars = currentScalarWriter()
                 applyScalars != null &&
                     startAttempt(
                         policy, journal?.find(expected), null, applyScalars,
@@ -540,6 +547,11 @@ internal class ConfigurationPackageController(
             journal?.find(policy.version)?.status != "applying" &&
             journal?.find(policy.version)?.waitingForBoundaryRestart != true &&
             (policy.values.optJSONObject("wifi") == null || wifi.canAcceptPolicy())
+
+    private fun currentScalarWriter(): ScalarSettingsWriter? {
+        val binding = sdkBinding ?: return null
+        return dependencies.scalarWriter { sdkBinding === binding && binding.isCurrent() }
+    }
 
     private fun reloadJournal(): Boolean {
         if (journal != null) return true
@@ -651,7 +663,7 @@ internal class ConfigurationPackageController(
             is PendingDeliveryDecision.Apply -> decision
         }
         if (boot < 0 || !sdkReady) return
-        val applyScalars = dependencies.scalarWriter() ?: return
+        val applyScalars = currentScalarWriter() ?: return
         if (wifiPolicy != null && !wifi.canAcceptPolicy()) return
 
         pending = null
@@ -673,7 +685,7 @@ internal class ConfigurationPackageController(
         if (attempt.version != version || attempt.bootCount != boot || attempt.status != "complete") return
         val packageName = (policy.values.opt("startupApp") as? String)?.takeIf { it.isNotEmpty() } ?: return
         if (latestReceivedVersion != version) return
-        val applyScalars = dependencies.scalarWriter() ?: return
+        val applyScalars = currentScalarWriter() ?: return
         homeAppCheckPending = false
         val previous = attempt.results.optJSONObject("startupApp") ?: return
         val previousStatus = previous.optString("status")
@@ -691,8 +703,12 @@ internal class ConfigurationPackageController(
         }
         if (!unavailable) return
         val outcome = try {
-            applyScalars(JSONObject().put("startupApp", packageName), false)
+            applyScalars(JSONObject().put("startupApp", packageName), false, emptySet())
                 .optJSONObject("startupApp") ?: settingOutcome("unsupported", reason = "UNSUPPORTED")
+        } catch (_: ScalarBindingLost) {
+            sdkBinding = null
+            homeAppCheckPending = true
+            return
         } catch (failure: Exception) {
             settingsFailureOutcome(failure, "WRITE_FAILED")
         }
@@ -705,7 +721,7 @@ internal class ConfigurationPackageController(
         policy: Policy,
         previous: ConfigurationAttempt?,
         retryId: String?,
-        applyScalars: (JSONObject, Boolean) -> JSONObject,
+        applyScalars: ScalarSettingsWriter,
         overwriteScalars: Boolean = false,
         checkExistingWifi: Boolean = false,
         bootReapply: Boolean = false,
@@ -737,15 +753,19 @@ internal class ConfigurationPackageController(
             ?.results?.optJSONObject("lbeMap")
         val canReuseMap = !forceMapRecovery && previousMap?.optString("status") == "applied" &&
             LbeMapDescriptor.parse(previousMap.optJSONObject("value")) == mapDescriptor
-        val results = JSONObject().apply {
-            retainedWifi?.let { put("wifi", it) }
-            retainedIpd?.let { put("ipd", it) }
-        }
+        val interruptedScalars = previous?.resume?.scalars?.takeIf { it.assignmentToken === assignment?.token }
+        if (interruptedScalars != null && (!isCurrent() || latestReceivedVersion != version)) return false
+        // A new explicit Retry also revisits earlier failures, including map work.
+        val scalarResume = interruptedScalars?.takeIf { retryId == null }
+        val previouslyWritten = interruptedScalars?.attemptedWrites.orEmpty()
+        val results = if (scalarResume != null) JSONObject(previous.results.toString()) else JSONObject()
+        retainedWifi?.let { results.put("wifi", it) }
+        retainedIpd?.let { results.put("ipd", it) }
         val scalarValues = JSONObject().apply {
             for (key in policy.values.keys()) {
                 if (key == "wifi" || key == "lbeMap" || key == "temporaryPlayBoundary" ||
                     (key == "lbeMode" && requestedLbeMode)) continue
-                if (key == "ipd" && retainedIpd != null) continue
+                if (results.has(key)) continue
                 put(key, policy.values.get(key))
             }
         }
@@ -753,21 +773,30 @@ internal class ConfigurationPackageController(
         // Claim the pair and any explicit Retry before writing any settings.
         val attempt = ConfigurationAttempt(
             version, boot, retryIds = previous?.retryIds.orEmpty() + listOfNotNull(retryId),
-            results = JSONObject().apply {
-                retainedWifi?.let { put("wifi", it) }
-                retainedIpd?.let { put("ipd", it) }
-            },
+            results = JSONObject(results.toString()),
             bootReapply = bootReapply,
-            boundaryWrite = if (previous?.requiresBoundaryReceipt == true) BoundaryWrite.VERIFY_RECEIPT else boundaryWrite,
+            retryMapOnDelivery = scalarResume != null && previous.retryMapOnDelivery,
+            boundaryWrite = when {
+                previous?.requiresBoundaryReceipt == true -> BoundaryWrite.VERIFY_RECEIPT
+                scalarResume != null -> previous.boundaryWrite
+                else -> boundaryWrite
+            },
         )
         try {
             if (!persist(attempt)) {
-                updateAttempt(storageError(policy, attempt))
+                val failure = storageError(policy, attempt)
+                if (interruptedScalars == null) {
+                    updateAttempt(failure)
+                } else {
+                    // The prior claim still owns its completed results and uncertain writes.
+                    for (key in previous.results.keys()) failure.results.put(key, previous.results.get(key))
+                    publish(failure)
+                }
                 return false
             }
             publishScreenState()
 
-            if (invalidMapPolicy || missingSafetyZone) {
+            if (scalarResume == null && (invalidMapPolicy || missingSafetyZone)) {
                 val modeReason = if (invalidMapPolicy) "MAP_REQUIRED" else "LBE_SAFETY_ZONE_REQUIRED"
                 results.put("lbeMap", settingOutcome(
                     "failed",
@@ -777,14 +806,7 @@ internal class ConfigurationPackageController(
                 if (missingSafetyZone && scalarValues.remove("securityZone") != null) {
                     results.put("securityZone", settingOutcome("failed", reason = "INVALID_VALUE"))
                 }
-                applyScalarsAndWifi(
-                    policy, version, attempt, results, scalarValues, applyScalars, overwriteScalars,
-                    checkExistingWifi, isCurrent,
-                )
-                return true
-            }
-
-            if (mapRequested) {
+            } else if (scalarResume == null && mapRequested) {
                 val descriptor = checkNotNull(mapDescriptor)
                 val binding = checkNotNull(sdkBinding)
                 val mapIsCurrent = { isCurrent() && latestReceivedVersion == version }
@@ -792,8 +814,12 @@ internal class ConfigurationPackageController(
                 activeAttempt = attempt
                 dependencies.lbeMapWorker.execute {
                     var retryMapOnDelivery = false
+                    var bindingLost = false
                     val mapOutcome = try {
                         applyMap(descriptor, policy.lbeMapTransfer, version, canReuseMap, managesBoundary, mapIsCurrent, sdkIsCurrent)
+                    } catch (_: ScalarBindingLost) {
+                        bindingLost = true
+                        null
                     } catch (_: RetryableMapDownloadException) {
                         retryMapOnDelivery = true
                         LbeOutcome(settingOutcome("failed", reason = "MAP_DOWNLOAD_FAILED"))
@@ -805,8 +831,9 @@ internal class ConfigurationPackageController(
                     worker.execute mapFinished@{
                         if (activeAttempt !== attempt) return@mapFinished
                         activeAttempt = null
+                        if (bindingLost && sdkBinding === binding) sdkBinding = null
                         try {
-                            val currentWriter = if (sdkIsCurrent()) dependencies.scalarWriter() else null
+                            val currentWriter = if (sdkIsCurrent()) dependencies.scalarWriter(sdkIsCurrent) else null
                             if (mapOutcome == null || !mapIsCurrent() || currentWriter == null) {
                                 if (pending == null && mapIsCurrent()) {
                                     pending = Delivery(policy, retryId, isCurrent, automatic = true,
@@ -831,7 +858,7 @@ internal class ConfigurationPackageController(
                                 applyScalarsAndWifi(
                                     policy, version, attempt.copy(retryMapOnDelivery = retryMapOnDelivery),
                                     results, scalarValues, currentWriter, overwriteScalars,
-                                    checkExistingWifi, isCurrent, verifiedMapPath = mapOutcome.verifiedPath,
+                                    checkExistingWifi, isCurrent, mapOutcome.verifiedPath, previouslyWritten,
                                 )
                             }
                         } catch (failure: Exception) {
@@ -846,7 +873,7 @@ internal class ConfigurationPackageController(
 
             applyScalarsAndWifi(
                 policy, version, attempt, results, scalarValues, applyScalars, overwriteScalars,
-                checkExistingWifi, isCurrent,
+                checkExistingWifi, isCurrent, scalarResume?.verifiedMapPath, previouslyWritten,
             )
         } catch (failure: Exception) {
             activeAttempt = null
@@ -929,9 +956,9 @@ internal class ConfigurationPackageController(
             if (dependencies.readLbeSafetyZone()) settingOutcome("applied", true)
             else settingOutcome("failed", false, "READBACK_MISMATCH")
         } catch (failure: LinkageError) {
-            settingsFailureOutcome(failure, "READ_FAILED")
+            safetyZoneFailureOutcome(failure, "READ_FAILED")
         } catch (failure: Exception) {
-            settingsFailureOutcome(failure, "READ_FAILED")
+            safetyZoneFailureOutcome(failure, "READ_FAILED")
         }
         checkCurrent()
         val importFailure = when (imported) {
@@ -946,10 +973,12 @@ internal class ConfigurationPackageController(
 
         // A large transfer or import may span a TobService reconnect. Resolve the
         // writer after that wait and use the same live binding for LBE On and scalars.
-        val applyCurrentScalars = dependencies.scalarWriter() ?: throw StaleConfigurationException()
+        val applyCurrentScalars = dependencies.scalarWriter(sdkIsCurrent) ?: throw StaleConfigurationException()
         val mode = try {
-            applyCurrentScalars(JSONObject().put("lbeMode", true), false).optJSONObject("lbeMode")
+            applyCurrentScalars(JSONObject().put("lbeMode", true), false, emptySet()).optJSONObject("lbeMode")
                 ?: settingOutcome("unsupported", reason = "UNSUPPORTED")
+        } catch (lost: ScalarBindingLost) {
+            throw lost
         } catch (error: Exception) {
             settingsFailureOutcome(error, "WRITE_FAILED")
         }
@@ -982,16 +1011,35 @@ internal class ConfigurationPackageController(
         attempt: ConfigurationAttempt,
         results: JSONObject,
         scalarValues: JSONObject,
-        applyScalars: (JSONObject, Boolean) -> JSONObject,
+        applyScalars: ScalarSettingsWriter,
         overwriteScalars: Boolean,
         checkExistingWifi: Boolean,
         isCurrent: () -> Boolean,
-        verifiedMapPath: String? = null,
+        verifiedMapPath: String?,
+        previouslyWritten: Set<String>,
     ) {
         val wifiPolicy = policy.values.optJSONObject("wifi")
         if (scalarValues.length() > 0) {
             if (scalarValues.has("startupApp")) homeAppCheckPending = false
-            val scalarResults = applyScalars(scalarValues, overwriteScalars)
+            val scalarResults = try {
+                applyScalars(scalarValues, overwriteScalars, previouslyWritten)
+            } catch (lost: ScalarBindingLost) {
+                sdkBinding = null
+                for (key in lost.results.keys()) results.put(key, lost.results.get(key))
+                val token = assignment?.token
+                val current = { isCurrent() && latestReceivedVersion == version }
+                if (token != null && current()) {
+                    val resume = ScalarResume(token, previouslyWritten + lost.attemptedWrites, verifiedMapPath)
+                    if (pending == null) {
+                        pending = Delivery(policy, null, current, automatic = true, ready = true, retainedIpd = null)
+                    }
+                    finish(attempt.copy(status = "interrupted", results = results,
+                        resume = ConfigurationResume(overwriteScalars, checkExistingWifi, resume)))
+                } else {
+                    finish(attempt.copy(status = "interrupted", results = results), publishResult = false)
+                }
+                return
+            }
             for (key in scalarValues.keys()) {
                 results.put(key, scalarResults.optJSONObject(key) ?: settingOutcome("unsupported", reason = "UNSUPPORTED"))
             }
@@ -1199,9 +1247,9 @@ private fun productionDependencies(context: Context): ConfigurationPackageDepend
             store.savePolicy(lastPolicy, journal)
             true
         },
-        scalarWriter = {
+        scalarWriter = { bindingIsCurrent ->
             (ToBServiceHelper.getInstance().serviceBinder as? IToBServiceProxy)
-                ?.let { PicoDeviceSettings(context, it)::apply }
+                ?.let { PicoDeviceSettings(context, it, bindingIsCurrent = bindingIsCurrent)::apply }
         },
         homeAppEnabled = { packageName -> picoHomeAppEnabled(context, packageName) },
         logJournalError = { Log.e("ConfigurationPackages", it) },
