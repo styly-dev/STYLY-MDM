@@ -216,6 +216,25 @@ internal fun pollBluetoothState(
     return actual
 }
 
+private fun awaitBluetooth(context: Context, target: Boolean?): Boolean? {
+    val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
+        ?: throw PicoDeviceSettings.SettingFailure("UNSUPPORTED")
+    return pollBluetoothState(target) {
+        when (adapter.state) {
+            BluetoothAdapter.STATE_OFF -> false
+            BluetoothAdapter.STATE_ON -> true
+            else -> null
+        }
+    }
+}
+
+private fun duration(seconds: Int): Int = if (seconds == -1) Int.MAX_VALUE else seconds
+
+internal fun shouldWriteScreenOffFirst(requestedSleep: Int, currentSleep: Int, currentScreenOff: Int): Boolean {
+    val requested = duration(requestedSleep)
+    return requested < minOf(duration(currentSleep), duration(currentScreenOff))
+}
+
 /** Blocking adapter for the two asynchronous Large Space mode calls on TobService. */
 internal class PicoLbeMode(
     val readStatus: () -> String,
@@ -261,6 +280,7 @@ internal class PicoDeviceSettings(
     private val readSwitchStatus: (PBS_SystemFunctionSwitchEnum) -> Int = { key ->
         awaitCallback { service.pbsGetSwitchSystemFunctionStatus(key, it, 0) }
     },
+    private val pollBluetooth: (Boolean?) -> Boolean? = { target -> awaitBluetooth(context, target) },
     private val bindingIsCurrent: () -> Boolean = { true },
     private val nowElapsed: () -> Long = SystemClock::elapsedRealtime,
 ) {
@@ -395,8 +415,11 @@ internal class PicoDeviceSettings(
         // the current screen-off delay, reduce the screen-off delay first.
         throwIfBindingLost()
         val screenFirst = values.has("sleepDelay") && values.has("screenOff") && try {
-            duration(values.getInt("sleepDelay")) < duration(readSleepDelay()) &&
-                duration(values.getInt("sleepDelay")) < duration(readScreenOffDelay())
+            val requested = values.getInt("sleepDelay")
+            val currentSleep = readSleepDelay()
+            // An unchanged or longer sleep delay needs no screen-off query to select the order.
+            val currentScreenOff = if (duration(requested) < duration(currentSleep)) readScreenOffDelay() else currentSleep
+            shouldWriteScreenOffFirst(requested, currentSleep, currentScreenOff)
         } catch (failure: Throwable) {
             throwIfBindingLost(failure)
             false
@@ -450,7 +473,7 @@ internal class PicoDeviceSettings(
         "screenOff" -> readScreenOffDelay()
         "shutdown" -> synchronized(PowerCycleTimers) { PicoShutdownSchedule.read(service) }
         "lbeMode" -> lbeMode.isEnabled()
-        "bluetooth" -> awaitBluetooth()
+        "bluetooth" -> pollBluetooth(null) ?: throw SettingFailure("READ_FAILED")
         "developerMenu" -> {
             if (context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) != PackageManager.PERMISSION_GRANTED) {
                 throw SettingFailure("PERMISSION_DENIED")
@@ -603,21 +626,10 @@ internal class PicoDeviceSettings(
         return result.get(60, TimeUnit.SECONDS)
     }
 
-    private fun awaitBluetooth(target: Boolean? = null): Boolean {
-        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
-            ?: throw SettingFailure("UNSUPPORTED")
-        return pollBluetoothState(target) {
-            when (adapter.state) {
-                BluetoothAdapter.STATE_OFF -> false
-                BluetoothAdapter.STATE_ON -> true
-                else -> null
-            }
-        } ?: throw SettingFailure("READ_FAILED")
-    }
-
     private fun awaitValue(key: String, target: Any) {
         if (key == "bluetooth") {
-            awaitBluetooth(target as Boolean)
+            // A transition at this deadline is resolved by the final readback.
+            pollBluetooth(target as Boolean)
             return
         }
         val deadline = nowElapsed() + 2_000L
@@ -629,8 +641,6 @@ internal class PicoDeviceSettings(
     private fun matches(key: String, actual: Any, target: Any): Boolean =
         actual == target && (key != "sleepDelay" || target != -1 ||
             Settings.Global.getInt(context.contentResolver, DISABLE_DOZE, 0) == 1)
-
-    private fun duration(seconds: Int): Int = if (seconds == -1) Int.MAX_VALUE else seconds
 
     private fun checkWrite(code: Int) {
         if (code != 0) throw SettingFailure(if (code == -2) "UNSUPPORTED" else "WRITE_FAILED")

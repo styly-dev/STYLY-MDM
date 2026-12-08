@@ -1139,6 +1139,21 @@ test('failed Wi-Fi remains failed and retryable regardless of its reason', () =>
   assert.equal(retryEligible({ ...device, configuration_state: retryableMixed }, deployment), true);
 });
 
+test('device results explain conflicting sleep and screen-off delays', async () => {
+  for (const key of ['sleepDelay', 'screenOff']) {
+    const deployment = { ...d1, keys: [key] };
+    const device = { ...online, configuration_state: {
+      ...deployment, status: 'complete', results: { [key]: { status: 'failed', reason: 'DELAY_CONFLICT' } },
+    } };
+    const fixture = createHarness(() => assert.fail('rendering results should not call the API'), { devices: [device] });
+    fixture.broadcast({ assignments: { 'The Lab': pkg.package_id }, deployments: { 'The Lab': deployment } });
+    fixture.controller.renderGroup('The Lab');
+
+    const results = fixture.groupControls['[data-settings-results]'].innerHTML;
+    assert.match(results, /Set Screen off delay to be no longer than Sleep delay\. Manage both settings in this package if needed\./);
+  }
+});
+
 test('a boundary restart wait remains visible beside failures and stays counted as failed', () => {
   const deployment = { ...d1, keys: ['brightness', 'temporaryPlayBoundary'] };
   const report = { ...deployment, status: 'complete', results: {

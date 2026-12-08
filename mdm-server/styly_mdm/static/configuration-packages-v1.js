@@ -698,6 +698,7 @@
       const specialReasons = {
         DUMP_PERMISSION_MISSING: 'Grant the DUMP permission with ADB during device setup.',
         ACCEPTED_UNVERIFIED: 'PICO accepted the IPD setting. The headset does not expose an IPD readback.',
+        DELAY_CONFLICT: 'Set Screen off delay to be no longer than Sleep delay. Manage both settings in this package if needed.',
       };
       const explanation = homeAppDisabled
         ? 'App disabled on the headset' + (result.value ? ' (' + result.value + ')' : '')

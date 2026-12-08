@@ -605,6 +605,52 @@ class PicoDeviceSettingsTest {
     }
 
     @Test
+    fun `Bluetooth apply verifies a transition that finishes after the write wait`() {
+        var now = 0L
+        var writes = 0
+        val sdk = IToBServiceProxy::class.java
+        val service = Proxy.newProxyInstance(sdk.classLoader, arrayOf(sdk)) { _, method, _ ->
+            check(method.name == "pbsSwitchSystemFunction")
+            writes++
+            null
+        } as IToBServiceProxy
+        val settings = PicoDeviceSettings(ContextWrapper(null), service, pollBluetooth = { target ->
+            pollBluetoothState(target, nowElapsed = { now }, sleep = { now += it }) {
+                when {
+                    writes == 0 -> false
+                    now < 2_000L -> null
+                    else -> true
+                }
+            }
+        })
+
+        val result = settings.apply(JSONObject().put("bluetooth", true), overwrite = false).getJSONObject("bluetooth")
+        assertEquals("applied", result.getString("status"))
+        assertTrue(result.getBoolean("value"))
+        assertEquals(1, writes)
+        assertEquals(2_000L, now)
+    }
+
+    @Test
+    fun `delay write order handles changes across the current screen-off boundary`() {
+        data class Case(val requestedSleep: Int, val currentSleep: Int, val currentScreenOff: Int, val screenFirst: Boolean)
+        val cases = listOf(
+            Case(600, 300, 300, false),
+            Case(600, 600, 300, false),
+            Case(300, 600, 60, false),
+            Case(300, 600, 300, false),
+            Case(300, 600, 600, true),
+            Case(300, -1, -1, true),
+            Case(300, -1, 300, false),
+            Case(-1, 600, 300, false),
+        )
+        for (case in cases) {
+            assertEquals(case.toString(), case.screenFirst,
+                shouldWriteScreenOffFirst(case.requestedSleep, case.currentSleep, case.currentScreenOff))
+        }
+    }
+
+    @Test
     fun `Bluetooth transition near the deadline does not start another wait`() {
         var now = 0L
         var lastRead = 0L
