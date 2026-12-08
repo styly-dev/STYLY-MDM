@@ -8,20 +8,14 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 import pytest
 
+from server_test_helpers import reset_server_state
 from styly_mdm import server
 
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     """Keep upload storage and client-APK broadcasts isolated from other tests."""
-    monkeypatch.setattr(server, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(server, "APK_DIR", tmp_path / "apks")
-    monkeypatch.setattr(server, "BUNDLE_DIR", tmp_path / "bundles")
-    monkeypatch.setattr(server, "REGISTRY_PATH", tmp_path / "device_registry.json")
     monkeypatch.setattr(server, "BUNDLED_CLIENT_DIR", tmp_path / "no-bundle")
-    monkeypatch.setattr(server, "device_registry", {})
-    monkeypatch.setattr(server, "device_groups", {})
-    monkeypatch.setattr(server, "admin_connections", set())
     return server.create_app()
 
 
