@@ -475,10 +475,13 @@ the session stopped so the next readiness or connectivity check can retry it.
 not select networks or monitor scans.
 
 A release stops active selection and monitoring in the running process even
-if `wifi-policy.json` cannot be read or written. On restart, the client reads
-the saved package release before starting Wi-Fi monitoring. If the package
-release could not be saved, the headset can resume its previous assignment
-until it receives the release again.
+if `wifi-policy.json` cannot be read or written. If automatic return disconnected
+the previous fallback and Android has no Wi-Fi association at release, the
+client requests that saved fallback once. A selection already issued during
+fallback recovery counts as that attempt. On restart, the client reads the
+saved package release before starting Wi-Fi monitoring. If the package release
+could not be saved, the headset can resume its previous assignment until it
+receives the release again.
 The release preserves saved networks and auto-join flags.
 
 #### Headset Settings screen

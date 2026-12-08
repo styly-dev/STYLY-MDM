@@ -50,6 +50,7 @@ internal class WifiSettingsController internal constructor(
         val priority: PriorityRuntime? = null,
         val selectionKind: SelectionKind? = null,
         val previousProfile: WifiSavedProfile? = null,
+        var fallbackToRestoreOnRelease: WifiNetworkProfile? = null,
     ) {
         var phase = AttemptPhase.OBSERVING
         var observationStartSequence: Long? = null
@@ -74,6 +75,13 @@ internal class WifiSettingsController internal constructor(
         var retryAllowedAt = 0L
         var failedReturns = 0
     }
+
+    private class PendingReleaseRestore(
+        val session: WifiLocalConnectivitySession,
+        val fallback: WifiNetworkProfile,
+        val networkHandle: Long,
+        val associationSequence: Long,
+    )
 
     private data class View(
         val busy: Boolean,
@@ -109,6 +117,7 @@ internal class WifiSettingsController internal constructor(
     private var pendingApply: PolicyRequest? = null
     private var priority: PriorityRuntime? = null
     private var connection: WifiLocalConnectivitySession? = null
+    private var pendingReleaseRestore: PendingReleaseRestore? = null
     @Volatile private var view = currentView()
 
     init {
@@ -143,7 +152,7 @@ internal class WifiSettingsController internal constructor(
     fun refreshReadiness() {
         worker.execute {
             updateReadiness()
-            if (active == null && connection != null &&
+            if (pendingReleaseRestore == null && active == null && connection != null &&
                 !runCatching { connectivity.preflight() == null }.getOrDefault(false)
             ) closeConnection()
             reconcileMonitoring()
@@ -193,7 +202,12 @@ internal class WifiSettingsController internal constructor(
             // The package assignment is authoritative even if the Wi-Fi state file is unavailable.
             managementReleased = true
             resetPriority()
-            closeConnection()
+            val fallback = active?.fallbackToRestoreOnRelease
+            val releaseRestore = prepareReleaseRestore()
+            if (releaseRestore == null && pendingReleaseRestore == null) {
+                fallback?.let(::restoreFallbackOnRelease)
+                closeConnection()
+            }
             setMonitor(WifiPriorityMonitorStatus.OFF)
             val queued = pendingApply
             pendingApply = null
@@ -210,7 +224,66 @@ internal class WifiSettingsController internal constructor(
                 val attempt = active
                 if (attempt != null) endAttempt(attempt, failure(attempt.profile.revision, WifiReason.UNKNOWN))
                 else runIdleWork()
+                releaseRestore?.let { pending ->
+                    schedule(CANDIDATE_TIMEOUT_MS) {
+                        finishReleaseRestore(pending, waitForLost = false)
+                    }
+                }
             }
+        }
+    }
+
+    private fun prepareReleaseRestore(): PendingReleaseRestore? {
+        val attempt = active ?: return null
+        val fallback = attempt.fallbackToRestoreOnRelease ?: return null
+        val session = connection ?: return null
+        val requested = attempt.disconnectRequestedAssociations
+        val observation = session.snapshot().observations.firstOrNull {
+            requested[it.networkHandle] == it.associationSequence && observationMatches(fallback, it)
+        } ?: return null
+        return PendingReleaseRestore(
+            session,
+            fallback,
+            observation.networkHandle,
+            observation.associationSequence,
+        ).also { pendingReleaseRestore = it }
+    }
+
+    private fun finishReleaseRestore(pending: PendingReleaseRestore, waitForLost: Boolean = true) {
+        if (pendingReleaseRestore !== pending || connection !== pending.session) return
+        val observations = pending.session.snapshot().observations
+        val originalStillPresent = observations.any {
+            it.networkHandle == pending.networkHandle && it.associationSequence == pending.associationSequence
+        }
+        if (originalStillPresent && waitForLost) return
+        pendingReleaseRestore = null
+        if (observations.isEmpty()) restoreFallbackOnRelease(pending.fallback)
+        closeConnection()
+    }
+
+    private fun cancelPendingReleaseRestore() {
+        val pending = pendingReleaseRestore ?: return
+        pendingReleaseRestore = null
+        if (connection === pending.session) closeConnection()
+    }
+
+    private fun restoreFallbackOnRelease(fallback: WifiNetworkProfile) {
+        val session = connection ?: return
+        val reason = try {
+            if (session.snapshot().observations.isNotEmpty() || !adapter.isWifiEnabled() ||
+                connectivity.preflight() != null
+            ) return
+            adapter.selectSavedCandidate(fallback) {
+                // Android may start another association while the adapter looks up the saved network.
+                WifiReason.UNKNOWN.takeIf { session.snapshot().observations.isNotEmpty() }
+            }
+        } catch (_: Exception) {
+            WifiReason.UNKNOWN
+        } catch (_: LinkageError) {
+            WifiReason.UNSUPPORTED
+        }
+        if (reason != WifiReason.NONE) {
+            dependencies.logWarning("Could not select previous Wi-Fi network on release (${reason.wireValue})")
         }
     }
 
@@ -239,6 +312,11 @@ internal class WifiSettingsController internal constructor(
         return connectivity.observe { session, event ->
             worker.execute {
                 if (connection !== session) return@execute
+                val releaseRestore = pendingReleaseRestore
+                if (releaseRestore?.session === session) {
+                    finishReleaseRestore(releaseRestore)
+                    return@execute
+                }
                 val attempt = active
                 if (attempt == null) reconcileMonitoring()
                 else if (attempt.observationStartSequence?.let { event.sequence > it } == true) {
@@ -291,6 +369,7 @@ internal class WifiSettingsController internal constructor(
                 return
             }
             managementReleased = false
+            cancelPendingReleaseRestore()
             val applied = current.lastApplied
             if (request.reuseMatchingProfile && current.managedWifi &&
                 applied != null && applied.hasSameSettings(requested)
@@ -586,7 +665,7 @@ internal class WifiSettingsController internal constructor(
         snapshot.observations.forEach {
             attempt.disconnectRequestedAssociations[it.networkHandle] = it.associationSequence
         }
-        if (!requestCandidateDisconnect(attempt)) return
+        if (!requestCandidateDisconnect(attempt, snapshot)) return
 
         val refreshed = checkNotNull(connection).snapshot()
         val assessment = assessAssociations(attempt, refreshed)
@@ -598,9 +677,16 @@ internal class WifiSettingsController internal constructor(
         }
     }
 
-    private fun requestCandidateDisconnect(attempt: Attempt): Boolean {
+    private fun requestCandidateDisconnect(attempt: Attempt, snapshot: WifiLocalConnectivitySnapshot): Boolean {
         val reason = adapter.disconnectCurrent { beforeCandidateMutation(attempt) }
-        if (reason == WifiReason.NONE || (reason == WifiReason.UNREACHABLE && adapter.isWifiEnabled())) return true
+        if (reason == WifiReason.NONE) {
+            val fallback = attempt.previousCandidateIndex?.let(attempt.profile.networks::get)
+            if (fallback != null && snapshot.observations.any { observationMatches(fallback, it) }) {
+                attempt.fallbackToRestoreOnRelease = fallback
+            }
+            return true
+        }
+        if (reason == WifiReason.UNREACHABLE && adapter.isWifiEnabled()) return true
         advance(attempt, reason)
         return false
     }
@@ -627,6 +713,7 @@ internal class WifiSettingsController internal constructor(
             return
         }
         attempt.phase = AttemptPhase.CONNECTING
+        if (attempt.selectionKind == SelectionKind.RESTORE) attempt.fallbackToRestoreOnRelease = null
         val reason = adapter.selectSavedCandidate(attempt.candidate) { beforeCandidateMutation(attempt) }
         if (reason != WifiReason.NONE) {
             advance(attempt, reason)
@@ -883,7 +970,8 @@ internal class WifiSettingsController internal constructor(
             ) {
                 // Give restoration its own deadline, including when the return attempt timed out.
                 startAttempt(Attempt(attempt.profile, listOf(previousIndex),
-                    priority = runtime, selectionKind = SelectionKind.RESTORE))
+                    priority = runtime, selectionKind = SelectionKind.RESTORE,
+                    fallbackToRestoreOnRelease = attempt.fallbackToRestoreOnRelease))
                 return
             }
         }
@@ -966,7 +1054,7 @@ internal class WifiSettingsController internal constructor(
         if (!initialized || active != null) return
         val profile = activePriorityProfile()
         val connected = if (profile == null) {
-            closeConnection()
+            if (pendingReleaseRestore == null) closeConnection()
             null
         } else runCatching { observeConnection().snapshot().observations.filter { it.hasUsableIp } }.getOrNull()
         reconcilePriority(profile, connected)

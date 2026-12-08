@@ -235,15 +235,215 @@ class WifiSettingsControllerTest {
         assertEquals(false, releaseRecorded)
         assertEquals(1, harness.adapter.disconnectCalls)
         assertTrue(harness.adapter.selectCalls.isEmpty())
-        assertEquals(0, harness.connectivity.openSessionCount)
+        assertEquals(1, harness.connectivity.openSessionCount)
         assertEquals("off", harness.controller.stateSnapshot().getString("priority_monitor"))
 
-        harness.expireNext(12_000L)
+        harness.advanceBy(12_000L)
         harness.controller.refreshReadiness()
         harness.worker.runAll()
         assertTrue(harness.adapter.selectCalls.isEmpty())
         assertEquals(1, harness.priorityScanSource.startCalls)
         assertEquals(0, harness.connectivity.openSessionCount)
+    }
+
+    @Test
+    fun `release during auto return selects the disconnected fallback once`() {
+        val primary = network("office-a")
+        val fallback = network("office-b")
+        val wifi = startAutoReturnFromFallback(primary, fallback)
+        wifi.adapter.afterSelect = { selected -> wifi.connectivity.update(11, selected.ssid) }
+        assertEquals(listOf(primary), wifi.adapter.selectCalls)
+        assertNull(wifi.connectivity.currentUsableSsid())
+
+        wifi.controller.stopManagingPolicy { assertTrue(it) }
+        wifi.worker.runAll()
+
+        assertEquals(listOf(primary, fallback), wifi.adapter.selectCalls)
+        assertEquals(fallback.ssid, wifi.connectivity.currentUsableSsid())
+        assertFalse(wifi.store.state.managedWifi)
+        assertEquals(listOf(true, false), wifi.adapter.currentAutoJoin)
+        assertEquals(0, wifi.connectivity.openSessionCount)
+        assertEquals("off", wifi.controller.stateSnapshot().getString("priority_monitor"))
+
+        wifi.connectivity.loseAll()
+        wifi.controller.stopManagingPolicy { assertTrue(it) }
+        wifi.worker.runAll()
+        wifi.advanceBy(5 * 60_000L)
+        assertEquals(listOf(primary, fallback), wifi.adapter.selectCalls)
+        assertEquals(1, wifi.adapter.disconnectCalls)
+        assertEquals(1, wifi.priorityScanSource.startCalls)
+    }
+
+    @Test
+    fun `release during auto return keeps a replacement connection even while it acquires an IP`() {
+        val primary = network("office-a")
+        val fallback = network("office-b")
+        for (usable in listOf(false, true)) {
+            val wifi = startAutoReturnFromFallback(primary, fallback)
+            wifi.controller.stopManagingPolicy { assertTrue(it) }
+            wifi.connectivity.update(11, "user-selected", hasUsableIp = usable)
+            wifi.worker.runAll()
+
+            assertEquals(listOf(primary), wifi.adapter.selectCalls)
+            assertEquals(1, wifi.adapter.disconnectCalls)
+            assertEquals(0, wifi.connectivity.openSessionCount)
+        }
+    }
+
+    @Test
+    fun `release during fallback restoration issues only the outstanding selection`() {
+        val primary = network("office-a")
+        val fallback = network("office-b")
+        for (alreadySelected in listOf(false, true)) {
+            val wifi = startAutoReturnFromFallback(primary, fallback)
+            wifi.expireNext(12_000L)
+            if (alreadySelected) wifi.expireNext(WIFI_PRIOR_CONNECTION_OBSERVATION_MS)
+
+            wifi.controller.stopManagingPolicy { assertTrue(it) }
+            wifi.worker.runAll()
+            wifi.advanceBy(5 * 60_000L)
+
+            assertEquals(listOf(primary, fallback), wifi.adapter.selectCalls)
+            assertEquals(1, wifi.adapter.disconnectCalls)
+            assertFalse(wifi.store.state.managedWifi)
+            assertEquals(0, wifi.connectivity.openSessionCount)
+        }
+    }
+
+    @Test
+    fun `release skips recovery when Android rejected the fallback disconnect`() {
+        val primary = network("office-a")
+        val fallback = network("office-b")
+        val wifi = startAutoReturnFromFallback(primary, fallback) {
+            it.adapter.disconnectResult = WifiReason.UNREACHABLE
+        }
+        assertNull(wifi.connectivity.currentUsableSsid())
+
+        wifi.controller.stopManagingPolicy { assertTrue(it) }
+        wifi.worker.runAll()
+
+        assertEquals(listOf(primary), wifi.adapter.selectCalls)
+        assertEquals(0, wifi.connectivity.openSessionCount)
+    }
+
+    @Test
+    fun `release after fallback loss completes even if reselecting it fails`() {
+        val primary = network("office-a")
+        val fallback = network("office-b")
+        val wifi = startAutoReturnFromFallback(primary, fallback) { it.adapter.afterDisconnect = null }
+        assertEquals(1, wifi.adapter.disconnectCalls)
+        assertTrue(wifi.adapter.selectCalls.isEmpty())
+
+        wifi.adapter.selectionFailure = SecurityException()
+        wifi.controller.stopManagingPolicy { assertTrue(it) }
+        wifi.connectivity.loseAll()
+        wifi.worker.runAll()
+        wifi.advanceBy(5 * 60_000L)
+
+        assertEquals(listOf(fallback), wifi.adapter.selectCalls)
+        assertFalse(wifi.store.state.managedWifi)
+        assertEquals(0, wifi.connectivity.openSessionCount)
+    }
+
+    @Test
+    fun `release waits for the accepted fallback disconnect before restoring it`() {
+        val primary = network("office-a")
+        val fallback = network("office-b")
+        val wifi = startAutoReturnFromFallback(primary, fallback) { it.adapter.afterDisconnect = null }
+        wifi.adapter.afterSelect = { selected -> wifi.connectivity.update(11, selected.ssid) }
+        assertTrue(wifi.adapter.selectCalls.isEmpty())
+        assertEquals(fallback.ssid, wifi.connectivity.currentUsableSsid())
+
+        wifi.controller.stopManagingPolicy { assertTrue(it) }
+        wifi.worker.runAll()
+
+        assertFalse(wifi.store.state.managedWifi)
+        assertTrue(wifi.adapter.selectCalls.isEmpty())
+        assertEquals(1, wifi.connectivity.openSessionCount)
+
+        wifi.controller.stopManagingPolicy { assertTrue(it) }
+        wifi.worker.runAll()
+        assertEquals(1, wifi.connectivity.openSessionCount)
+
+        wifi.connectivity.lose(10)
+        wifi.worker.runAll()
+
+        assertEquals(listOf(fallback), wifi.adapter.selectCalls)
+        assertEquals(fallback.ssid, wifi.connectivity.currentUsableSsid())
+        assertEquals(0, wifi.connectivity.openSessionCount)
+    }
+
+    @Test
+    fun `release does not restore fallback over a replacement connection`() {
+        val primary = network("office-a")
+        val fallback = network("office-b")
+        val wifi = startAutoReturnFromFallback(primary, fallback) { it.adapter.afterDisconnect = null }
+
+        wifi.controller.stopManagingPolicy { assertTrue(it) }
+        wifi.worker.runAll()
+        wifi.connectivity.update(11, "user-selected")
+        wifi.worker.runAll()
+        wifi.connectivity.lose(10)
+        wifi.worker.runAll()
+
+        assertTrue(wifi.adapter.selectCalls.isEmpty())
+        assertEquals("user-selected", wifi.connectivity.currentUsableSsid())
+        assertEquals(0, wifi.connectivity.openSessionCount)
+    }
+
+    @Test
+    fun `a new assignment cancels the pending release fallback restoration`() {
+        val primary = network("office-a")
+        val fallback = network("office-b")
+        val wifi = startAutoReturnFromFallback(primary, fallback) { it.adapter.afterDisconnect = null }
+
+        wifi.controller.stopManagingPolicy { assertTrue(it) }
+        wifi.worker.runAll()
+        assertEquals(1, wifi.connectivity.openSessionCount)
+
+        wifi.apply(listOf(primary), prioritizeNetworks = false)
+        wifi.connectivity.lose(10)
+        wifi.advanceBy(12_000L)
+
+        assertTrue(wifi.store.state.managedWifi)
+        assertTrue(wifi.adapter.selectCalls.isEmpty())
+        assertEquals(0, wifi.connectivity.openSessionCount)
+    }
+
+    @Test
+    fun `release timeout closes the observation session when onLost never arrives`() {
+        val primary = network("office-a")
+        val fallback = network("office-b")
+        val wifi = startAutoReturnFromFallback(primary, fallback) { it.adapter.afterDisconnect = null }
+
+        wifi.controller.stopManagingPolicy { assertTrue(it) }
+        wifi.worker.runAll()
+        assertEquals(1, wifi.connectivity.openSessionCount)
+
+        wifi.advanceBy(12_000L)
+
+        assertTrue(wifi.adapter.selectCalls.isEmpty())
+        assertEquals(fallback.ssid, wifi.connectivity.currentUsableSsid())
+        assertEquals(0, wifi.connectivity.openSessionCount)
+    }
+
+    private fun startAutoReturnFromFallback(
+        primary: WifiNetworkProfile,
+        fallback: WifiNetworkProfile,
+        configure: (Harness) -> Unit = {},
+    ): Harness {
+        val networks = listOf(primary, fallback)
+        val wifi = Harness(
+            initialState = WifiLocalState(lastApplied = WifiSavedProfile(REVISION, networks, autoReturn = true)),
+            initialNetworks = networks,
+            initialWifi = listOf(observation(10, fallback.ssid)),
+        )
+        wifi.adapter.setAutoJoin(fallback, false)
+        wifi.adapter.afterDisconnect = { wifi.connectivity.loseAll() }
+        configure(wifi)
+        wifi.priorityScanSource.emit(WifiPriorityScanEvent(WifiPriorityMonitorStatus.MONITORING, setOf(primary.identity)))
+        wifi.worker.runAll()
+        return wifi
     }
 
     @Test

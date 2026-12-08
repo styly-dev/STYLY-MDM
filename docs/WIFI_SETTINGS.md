@@ -92,6 +92,9 @@ ID match the saved evidence. Existing profiles are updated in place. Use
 **Reapply settings** on the headset or reboot it to write managed Wi-Fi again.
 
 **No managed settings**, or turning off **Manage** for Wi-Fi, stops Wi-Fi management.
+If automatic return disconnected the previous network and the headset is still
+offline at release, the client tries once to reconnect to that network.
+It preserves any Wi-Fi connection already in progress.
 Once the headset saves the release or the updated assignment, it also honors
 the change when it reboots offline. Headset Settings shows an error if the
 client cannot save the release.
