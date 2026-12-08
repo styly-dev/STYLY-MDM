@@ -80,11 +80,17 @@ Open `http://<server-ip>:7070` in a browser to access the web console.
 | Setting | Env var | Flag | Default |
 |---------|---------|------|---------|
 | HTTP/WebSocket port | `MDM_WS_PORT` | `--port` | `7070` |
+| Additional DNS names for the admin console and API | `MDM_ADMIN_HOSTS` | — | none |
 | UDP discovery port | `MDM_DISCOVERY_PORT` | — | `7071` |
 | Data directory (APKs, Push jobs/artifacts, device registry) | `MDM_DATA_DIR` | `--data-dir` | current directory |
 | Simultaneous device downloads, server-wide | `MDM_MAX_CONCURRENT_TRANSFERS` | `--max-concurrent-transfers` | `5` |
 | APK transfer timeout in seconds | `MDM_TRANSFER_TIMEOUT` | — | `600` |
 | Seconds a retiring device must stay silent before the retire counts as done | `MDM_RETIRE_TIMEOUT` | — | `120` |
+
+The admin console accepts `localhost`, loopback addresses and the server's LAN
+IP addresses by default. To use a local DNS name, set `MDM_ADMIN_HOSTS` when
+starting the server, for example `MDM_ADMIN_HOSTS=mdm.local,mdm.office.example uvx styly-mdm`.
+Use exact hostnames without a scheme or port. Headsets can keep their existing server URLs.
 
 The **data directory** holds everything the server persists: uploaded APKs (`apks/`), Push metadata (`push_jobs.sqlite3`), artifact bytes (`push-artifacts/`), upload work (`push-work/`), and the device registry (`device_registry.json`). It defaults to the directory the server is started from, so `uvx styly-mdm` in a fresh directory comes up with no devices or groups. Pass `--data-dir` to pin it somewhere stable.
 

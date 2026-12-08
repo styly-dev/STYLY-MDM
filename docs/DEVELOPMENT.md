@@ -522,8 +522,12 @@ launches when the service starts for a boot or system reason.
 
 #### Package API and device reports
 
-The server checks browser origins on the admin and device WebSocket handshakes
-and on package changes. Native clients can connect without an Origin header.
+Management HTTP routes, including package reads, and `/ws/admin` require an
+allowed Host even when the client omits Origin. A supplied Origin must also
+match the request. Browser connections to `/ws/device` receive both checks.
+Native headset connections without Origin and device downloads can use the
+headset's configured server name. See the [server configuration](../mdm-server/README.md#configuration)
+for additional admin DNS names.
 
 | Surface | Contract |
 |---|---|

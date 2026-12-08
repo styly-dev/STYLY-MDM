@@ -1596,15 +1596,63 @@ class _ConfigurationDelivery:
 _configuration_deliveries: dict[web.WebSocketResponse, _ConfigurationDelivery] = {}
 
 
-def _require_same_origin(request: web.Request) -> None:
-    origin = request.headers.get("Origin")
-    if origin is None:
-        # Browsers send Origin for mutations. Native clients may omit it.
-        return
+_ADMIN_HOSTS = web.AppKey("admin_hosts", frozenset)
+_HOST_AUTHORITY = re.compile(r"(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::([0-9]{1,5}))?")
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
-    expected = f"{request.scheme}://{request.host}"
-    if origin != expected:
-        raise PackageError("Invalid request origin", 403)
+
+def _configured_admin_hosts() -> frozenset[str]:
+    hosts = {"localhost", *get_local_ip_addresses()}
+    for value in os.environ.get("MDM_ADMIN_HOSTS", "").split(","):
+        value = value.strip()
+        if not value:
+            continue
+        name = value.lower().removesuffix(".")
+        if len(name) > 253 or not all(_DNS_LABEL.fullmatch(label) for label in name.split(".")):
+            raise ValueError("MDM_ADMIN_HOSTS must contain comma-separated DNS names without ports")
+        hosts.add(name)
+    return frozenset(hosts)
+
+
+def _admin_host_allowed(request: web.Request) -> bool:
+    values = request.headers.getall("Host", ())
+    # An absolute request target can supply aiohttp's effective host.
+    if len(values) != 1 or request.host != values[0]:
+        return False
+    authority = _HOST_AUTHORITY.fullmatch(values[0])
+    if authority is None:
+        return False
+    host, port = authority.groups()
+    if port is not None and not 1 <= int(port) <= 65535:
+        return False
+    bracketed = host.startswith("[")
+    host = host[1:-1] if bracketed else host.lower().removesuffix(".")
+    if not bracketed and host in request.app[_ADMIN_HOSTS]:
+        return True
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return False
+    if bracketed != (address.version == 6):
+        return False
+    if address.is_loopback or str(address) in request.app[_ADMIN_HOSTS]:
+        return True
+    # A newly assigned address or a secondary interface may be absent from the startup list.
+    local = request.transport.get_extra_info("sockname") if request.transport is not None else None
+    return isinstance(local, tuple) and bool(local) and local[0] == str(address)
+
+
+@web.middleware
+async def _guard_management_request(request: web.Request, handler) -> web.StreamResponse:
+    admin_api = request.path.startswith("/api/") and request.match_info.route.name != "device_lbe_download"
+    browser_device_socket = request.path == "/ws/device" and "Origin" in request.headers
+    if admin_api or request.path == "/ws/admin" or browser_device_socket:
+        if not _admin_host_allowed(request):
+            return web.json_response({"error": "Invalid request Host"}, status=403)
+        origins = request.headers.getall("Origin", ())
+        if origins and origins != [f"{request.scheme}://{request.host}"]:
+            return web.json_response({"error": "Invalid request origin"}, status=403)
+    return await handler(request)
 
 
 def _lbe_map_store() -> LbeMapStore:
@@ -1616,7 +1664,6 @@ async def lbe_maps_handler(request: web.Request) -> web.Response:
         if request.method in ("GET", "HEAD"):
             payload = {"maps": await asyncio.to_thread(lambda: _lbe_map_store().list_maps())}
         else:
-            _require_same_origin(request)
             payload = {"map": await _lbe_map_store().save_upload(request)}
         return web.json_response(payload, headers={"Cache-Control": "no-store"})
     except (PackageError, LbeMapError) as exc:
@@ -1862,7 +1909,6 @@ async def package_catalog_handler(request: web.Request) -> web.Response:
 
 async def package_create_handler(request: web.Request) -> web.Response:
     try:
-        _require_same_origin(request)
         body = await _small_json_body(request)
         profile = {
             "name": configuration_packages.validate_name(body.get("name")),
@@ -1892,7 +1938,6 @@ async def package_handler(request: web.Request) -> web.Response:
             return web.json_response(_editor_package(package_id, _find_package(package_id)),
                                      headers={"Cache-Control": "no-store"})
 
-        _require_same_origin(request)
         body = await _small_json_body(request)
         profile = _find_package(package_id)
         configuration_packages.check_expected_revision(body, profile["edit_revision"])
@@ -1907,7 +1952,6 @@ async def package_handler(request: web.Request) -> web.Response:
 
 async def package_save_and_deploy_handler(request: web.Request) -> web.Response:
     try:
-        _require_same_origin(request)
         body = await _small_json_body(request)
         package_id = request.match_info["package_id"]
         profile = _find_package(package_id)
@@ -1927,7 +1971,6 @@ async def group_package_deploy_handler(request: web.Request) -> web.Response:
     try:
         body = None
         if request.method == "POST":
-            _require_same_origin(request)
             body = await _small_json_body(request)
         name = _group_assignment_name(request)
         group = _configuration.groups.get(name)
@@ -2000,7 +2043,6 @@ async def group_package_deploy_handler(request: web.Request) -> web.Response:
 
 async def package_retry_handler(request: web.Request) -> web.Response:
     try:
-        _require_same_origin(request)
         body = await _small_json_body(request)
         device_id = body.get("device_id")
         package_id = body.get("package_id")
@@ -2349,11 +2391,6 @@ async def _complete_device_registration(
 
 
 async def device_ws_handler(request: web.Request) -> web.StreamResponse:
-    try:
-        _require_same_origin(request)
-    except PackageError as exc:
-        return web.json_response(exc.payload(), status=exc.status)
-
     ws = _websocket_response_factory(heartbeat=30)
     await ws.prepare(request)
     log.info("Device WebSocket connected from %s", request.remote)
@@ -2886,11 +2923,6 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
 # ---------------------------------------------------------------------------
 
 async def admin_ws_handler(request: web.Request) -> web.StreamResponse:
-    try:
-        _require_same_origin(request)
-    except PackageError as exc:
-        return web.json_response(exc.payload(), status=exc.status)
-
     # On aiohttp 3.14.3, the server-side reader rejected Chrome's first PUSH_FILES
     # text frame after a long upload with "Received frame with non-zero reserved
     # bits". The failure was observed only on the inbound Chrome admin frame.
@@ -4284,8 +4316,10 @@ def create_app() -> web.Application:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     load_registry()
     app = web.Application(
+        middlewares=[_guard_management_request],
         client_max_size=max(MAX_APK_SIZE, MAX_BUNDLE_SIZE) + 10 * 1024 * 1024)
 
+    app[_ADMIN_HOSTS] = _configured_admin_hosts()
     app[_CONFIGURATION_PUBLICATIONS] = set()
     app.cleanup_ctx.append(_map_staging_cleanup)
     app.on_cleanup.append(_stop_configuration_publications)
@@ -4303,7 +4337,8 @@ def create_app() -> web.Application:
     app.router.add_post("/api/package-retry", package_retry_handler)
     app.router.add_get("/api/lbe-maps", lbe_maps_handler)
     app.router.add_post("/api/lbe-maps", lbe_maps_handler)
-    app.router.add_get(r"/api/lbe-maps/{sha256:[0-9a-f]{64}}/download", lbe_map_download_handler)
+    app.router.add_get(r"/api/lbe-maps/{sha256:[0-9a-f]{64}}/download", lbe_map_download_handler,
+                       name="device_lbe_download")
     app.router.add_post("/api/apks", upload_apk_handler)
     app.router.add_post("/api/bundles", upload_bundle_handler)
 
@@ -4380,7 +4415,7 @@ async def run_server(port: int | None = None):
         for ip in ip_addresses:
             log.info("  Server running at http://%s:%d", ip, port)
     else:
-        log.info("  Server running at http://0.0.0.0:%d", port)
+        log.info("  Server running at http://localhost:%d", port)
 
     # Data-dir paths are CWD-relative by default (see DATA_DIR), so log the resolved
     # locations to make "where does this write" unambiguous at a glance.

@@ -10,7 +10,7 @@ import uuid
 import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import aiohttp
 import pytest
@@ -201,8 +201,12 @@ def test_lbe_map_download_survives_disconnect_and_requires_current_revision(tmp_
                                                            configuration_packages.LBE_MAP_CAPABILITY]}
             legacy = {**REGISTRATION, "device_id": OTHER_ID}
 
+            device_host = f"pico-device.test:{urlsplit(base).port}"
+
             async def download(policy, *, token=None, path=None, expected=200, byte_range=None):
-                headers = {"Authorization": "Bearer " + token} if token is not None else {}
+                headers = {"Host": device_host}
+                if token is not None:
+                    headers["Authorization"] = "Bearer " + token
                 if byte_range is not None:
                     headers["Range"] = byte_range
                 async with session.get(base + (path or policy["lbe_map_download"]), headers=headers) as response:
@@ -217,7 +221,7 @@ def test_lbe_map_download_survives_disconnect_and_requires_current_revision(tmp_
                         assert response.headers["ETag"] == f'"{reference["sha256"]}"'
                         assert await response.read() == content
 
-            async with (session.ws_connect(base + "/ws/device") as ws,
+            async with (session.ws_connect(base + "/ws/device", headers={"Host": device_host}) as ws,
                         session.ws_connect(base + "/ws/device") as legacy_ws):
                 await _register(ws, supported)
                 await _register(legacy_ws, legacy)
@@ -871,7 +875,16 @@ def test_websocket_routes_check_browser_origin_and_allow_native_clients(tmp_path
             async with session.ws_connect(base + path, origin=base):
                 pass
 
-            # aiohttp's native client omits Origin; that compatibility path remains open.
+            if path == "/ws/device":
+                port = urlsplit(base).port
+                device_host = f"pico-device.test:{port}"
+                async with session.get(
+                    base + path,
+                    headers={"Host": device_host, "Origin": f"http://{device_host}"},
+                ) as browser:
+                    assert browser.status == 403
+
+            # Native clients omit Origin.
             async with session.ws_connect(base + path):
                 pass
 

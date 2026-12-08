@@ -38,10 +38,16 @@ A command-line flag overrides the corresponding environment variable.
 | Option | Env var | Flag | Default |
 |--------|---------|------|---------|
 | HTTP/WebSocket port | `MDM_WS_PORT` | `--port` | `7070` |
+| Additional DNS names for the admin console and API | `MDM_ADMIN_HOSTS` | — | none |
 | UDP discovery port | `MDM_DISCOVERY_PORT` | — | `7071` |
 | Data directory (APKs, Push jobs/artifacts, device registry) | `MDM_DATA_DIR` | `--data-dir` | current directory |
 | Simultaneous device downloads, server-wide | `MDM_MAX_CONCURRENT_TRANSFERS` | `--max-concurrent-transfers` | `5` |
 | APK transfer timeout in seconds | `MDM_TRANSFER_TIMEOUT` | — | `600` |
+
+The admin console accepts `localhost`, loopback addresses and the server's LAN
+IP addresses by default. To use a local DNS name, set `MDM_ADMIN_HOSTS` when
+starting the server, for example `MDM_ADMIN_HOSTS=mdm.local,mdm.office.example uvx styly-mdm`.
+Use exact hostnames without a scheme or port. Headsets can keep their existing server URLs.
 
 The data directory holds everything the server persists: uploaded APKs
 (`<data-dir>/apks/`), Push metadata (`<data-dir>/push_jobs.sqlite3`),
