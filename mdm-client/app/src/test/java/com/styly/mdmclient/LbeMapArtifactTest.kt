@@ -44,6 +44,20 @@ class LbeMapArtifactTest {
     }
 
     @Test
+    fun `download route accepts the registered UUIDv5 device only`() {
+        val deviceId = "aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa"
+        val otherDeviceId = "aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaab"
+        assertNotNull(validatedLbeMapUrl(ORIGIN, validPath(deviceId), DESCRIPTOR, VERSION, deviceId))
+        assertNull(validatedLbeMapUrl(ORIGIN, validPath(otherDeviceId), DESCRIPTOR, VERSION, deviceId))
+    }
+
+    @Test
+    fun `download route rejects a malformed matching device ID`() {
+        val deviceId = "invalid-device-id"
+        assertNull(validatedLbeMapUrl(ORIGIN, validPath(deviceId), DESCRIPTOR, VERSION, deviceId))
+    }
+
+    @Test
     fun `download route requires exact origin hash revision and device`() {
         assertNotNull(validatedLbeMapUrl(ORIGIN, validPath(), DESCRIPTOR, VERSION, DEVICE_ID))
         val rejected = listOf(
@@ -347,8 +361,8 @@ class LbeMapArtifactTest {
         .put("name", "room-map.zip")
         .put("size", 123L)
 
-    private fun validPath() =
-        "/api/lbe-maps/$HASH/download?device_id=$DEVICE_ID&revision=$REVISION"
+    private fun validPath(deviceId: String = DEVICE_ID) =
+        "/api/lbe-maps/$HASH/download?device_id=$deviceId&revision=$REVISION"
 
     companion object {
         private val HASH = "a".repeat(64)

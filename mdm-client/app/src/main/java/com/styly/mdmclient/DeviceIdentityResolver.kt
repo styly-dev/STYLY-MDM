@@ -52,6 +52,8 @@ class DeviceIdentityResolver internal constructor(
             "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
         )
 
+        internal fun isCanonicalDeviceId(value: String) = CANONICAL_GUID.matches(value)
+
         fun create(context: Context): DeviceIdentityResolver {
             val appContext = context.applicationContext
             val handler = Handler(Looper.getMainLooper())
@@ -162,7 +164,7 @@ class DeviceIdentityResolver internal constructor(
     private fun mapResult(result: DeviceIdentityLookupResult): DeviceIdentityState {
         if (result.status == DeviceIdStatus.SUCCESS) {
             val canonical = result.deviceId?.lowercase(Locale.ROOT)
-            if (canonical != null && CANONICAL_GUID.matches(canonical)) {
+            if (canonical != null && isCanonicalDeviceId(canonical)) {
                 return DeviceIdentityState.Ready(canonical)
             }
             return DeviceIdentityState.Unavailable(

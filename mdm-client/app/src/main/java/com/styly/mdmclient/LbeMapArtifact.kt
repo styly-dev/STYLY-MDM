@@ -76,8 +76,8 @@ internal fun validatedLbeMapUrl(
         url.queryParameter("revision") != revision.revision
     ) return null
     val deviceId = url.queryParameter("device_id") ?: return null
-    if (!WifiSettingsProtocol.isValidUuid(deviceId)) return null
-    if (expectedDeviceId == null || deviceId != expectedDeviceId) return null
+    if (!DeviceIdentityResolver.isCanonicalDeviceId(deviceId)) return null
+    if (deviceId != expectedDeviceId) return null
     return url
 }
 
