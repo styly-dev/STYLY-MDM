@@ -70,4 +70,138 @@ class ConfigurationJournalTest {
         assertFalse(journal.shouldApply(updated, 134, "retry-one"))
     }
 
+    @Test fun `retry without a delivery or previous attempt is skipped`() {
+        val decision = decidePendingDelivery(
+            ConfigurationJournal(), first, 133, deliveryAutomatic = false, deliveryRetryId = "retry-one",
+            reportedStatus = null, hasMapTransfer = false, cachedVersionFromEarlierBoot = null,
+        )
+
+        assertEquals(PendingDeliveryDecision.Skip, decision)
+    }
+
+    @Test fun `pending decision reports a prior result for a duplicate retry without applying`() {
+        val failed = ConfigurationAttempt(
+            first, 133, "complete",
+            JSONObject().put("brightness", settingOutcome("failed", reason = "UPDATE_FAILED")),
+            retryIds = setOf("retry-one"),
+        )
+        val journal = ConfigurationJournal().withAttempt(failed)
+
+        val decision = decidePendingDelivery(
+            journal, first, 133, deliveryAutomatic = false, deliveryRetryId = "retry-one",
+            reportedStatus = "complete", hasMapTransfer = false, cachedVersionFromEarlierBoot = null,
+        )
+
+        assertEquals(PendingDeliveryDecision.ReportPrevious(failed), decision)
+        assertEquals(setOf("retry-one"), journal.find(first)?.retryIds)
+    }
+
+    @Test fun `reported interrupted first claim accepts retry and reboot mode`() {
+        val retryId = "retry-one"
+        val decision = decidePendingDelivery(
+            ConfigurationJournal(), first, 133, deliveryAutomatic = false, deliveryRetryId = retryId,
+            reportedStatus = "interrupted", hasMapTransfer = false, cachedVersionFromEarlierBoot = first,
+        )
+
+        assertEquals(
+            PendingDeliveryDecision.Apply(
+                previous = null,
+                retryId = retryId,
+                bootReapply = false,
+                overwriteScalars = true,
+                checkExistingWifi = false,
+                recoverMap = true,
+                retainWifiAndIpd = false,
+            ),
+            decision,
+        )
+    }
+
+    @Test fun `explicit retry keeps precedence over map delivery and reboot overlap`() {
+        val previous = ConfigurationAttempt(
+            first, 133, "complete",
+            JSONObject().put("lbeMap", settingOutcome("failed", reason = "MAP_DOWNLOAD_FAILED")),
+            retryIds = setOf("older-retry"), retryMapOnDelivery = true,
+        )
+        val journal = ConfigurationJournal().withAttempt(previous)
+        val decision = decidePendingDelivery(
+            journal, first, 134, deliveryAutomatic = false, deliveryRetryId = "retry-two",
+            reportedStatus = "interrupted", hasMapTransfer = true, cachedVersionFromEarlierBoot = null,
+        )
+
+        assertEquals(
+            PendingDeliveryDecision.Apply(
+                previous = previous,
+                retryId = "retry-two",
+                bootReapply = false,
+                overwriteScalars = true,
+                checkExistingWifi = false,
+                recoverMap = true,
+                retainWifiAndIpd = false,
+            ),
+            decision,
+        )
+    }
+
+    @Test fun `unpersisted live resume applies automatically then restart still requires retry`() {
+        val previous = ConfigurationAttempt(
+            first, 133, "interrupted", retryIds = setOf("retry-one"), bootReapply = true,
+            resume = ConfigurationResume(overwriteScalars = true, checkExistingWifi = true),
+        )
+        val journal = ConfigurationJournal().withAttempt(previous)
+        val liveDecision = decidePendingDelivery(
+            journal, first, 133, deliveryAutomatic = false, deliveryRetryId = null,
+            reportedStatus = "interrupted", hasMapTransfer = false, cachedVersionFromEarlierBoot = null,
+        )
+        assertEquals(
+            PendingDeliveryDecision.Apply(
+                previous = previous,
+                retryId = null,
+                bootReapply = true,
+                overwriteScalars = true,
+                checkExistingWifi = true,
+                recoverMap = true,
+                retainWifiAndIpd = true,
+            ),
+            liveDecision,
+        )
+
+        val restored = ConfigurationJournal.restore(journal.encode())
+        assertNull(restored.find(first)?.resume)
+        val restartedDecision = decidePendingDelivery(
+            restored, first, 133, deliveryAutomatic = false, deliveryRetryId = null,
+            reportedStatus = "interrupted", hasMapTransfer = false, cachedVersionFromEarlierBoot = null,
+        )
+        assertEquals(PendingDeliveryDecision.ReportPrevious(checkNotNull(restored.find(first))), restartedDecision)
+        assertEquals(setOf("retry-one"), restored.find(first)?.retryIds)
+    }
+
+    @Test fun `map redelivery resumes while preserving accepted Wi-Fi without a second retry claim`() {
+        val previous = ConfigurationAttempt(
+            first, 133, "complete",
+            JSONObject().put("wifi", settingOutcome("applied"))
+                .put("lbeMap", settingOutcome("failed", reason = "MAP_DOWNLOAD_FAILED")),
+            retryIds = setOf("retry-one"), retryMapOnDelivery = true,
+        )
+        val journal = ConfigurationJournal().withAttempt(previous)
+        val decision = decidePendingDelivery(
+            journal, first, 133, deliveryAutomatic = true, deliveryRetryId = null,
+            reportedStatus = "complete", hasMapTransfer = true, cachedVersionFromEarlierBoot = null,
+        )
+
+        assertEquals(
+            PendingDeliveryDecision.Apply(
+                previous = previous,
+                retryId = null,
+                bootReapply = false,
+                overwriteScalars = false,
+                checkExistingWifi = true,
+                recoverMap = false,
+                retainWifiAndIpd = true,
+            ),
+            decision,
+        )
+        assertEquals(setOf("retry-one"), journal.find(first)?.retryIds)
+    }
+
 }

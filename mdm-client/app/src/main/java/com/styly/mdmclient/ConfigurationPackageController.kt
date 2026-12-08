@@ -130,6 +130,66 @@ internal class ConfigurationJournal(private val attempts: List<ConfigurationAtte
     }
 }
 
+internal sealed interface PendingDeliveryDecision {
+    data object Skip : PendingDeliveryDecision
+
+    data class ReportPrevious(val attempt: ConfigurationAttempt) : PendingDeliveryDecision
+
+    data class Apply(
+        val previous: ConfigurationAttempt?,
+        val retryId: String?,
+        val bootReapply: Boolean,
+        val overwriteScalars: Boolean,
+        val checkExistingWifi: Boolean,
+        val recoverMap: Boolean,
+        val retainWifiAndIpd: Boolean,
+    ) : PendingDeliveryDecision
+}
+
+internal fun decidePendingDelivery(
+    journal: ConfigurationJournal,
+    version: ConfigurationVersion,
+    bootCount: Int,
+    deliveryAutomatic: Boolean,
+    deliveryRetryId: String?,
+    reportedStatus: String?,
+    hasMapTransfer: Boolean,
+    cachedVersionFromEarlierBoot: ConfigurationVersion?,
+): PendingDeliveryDecision {
+    val previous = journal.find(version)
+    val afterReboot = journal.latest?.let { it.bootCount != bootCount }
+        ?: (cachedVersionFromEarlierBoot != null)
+    // A Retry can claim an assignment whose first write failed, even if this
+    // version was applied before a different package changed the device.
+    val needsFreshAttempt = journal.shouldApply(version, bootCount, null)
+    val firstClaim = needsFreshAttempt && (deliveryAutomatic || reportedStatus == "interrupted")
+    val retryId = deliveryRetryId?.takeIf {
+        (firstClaim && it !in previous?.retryIds.orEmpty()) || journal.shouldApply(version, bootCount, it)
+    }
+    val resumeMap = deliveryRetryId == null && hasMapTransfer && previous?.retryMapOnDelivery == true
+    val resumeInterrupted = previous?.resume != null
+    val automatic = resumeInterrupted || resumeMap ||
+        ((deliveryAutomatic || afterReboot) && needsFreshAttempt)
+    if (retryId == null && !automatic) {
+        return if (previous != null && !needsFreshAttempt) PendingDeliveryDecision.ReportPrevious(previous)
+        else PendingDeliveryDecision.Skip
+    }
+
+    val bootReapply = (resumeInterrupted && previous?.bootReapply == true) ||
+        (afterReboot && retryId == null &&
+            (cachedVersionFromEarlierBoot == version || (previous != null && previous.bootCount != bootCount)))
+    return PendingDeliveryDecision.Apply(
+        previous = previous,
+        retryId = retryId,
+        bootReapply = bootReapply,
+        overwriteScalars = previous?.resume?.overwriteScalars == true || bootReapply ||
+            (retryId != null && afterReboot),
+        checkExistingWifi = previous?.resume?.checkExistingWifi ?: (retryId == null && !bootReapply),
+        recoverMap = retryId != null || resumeInterrupted,
+        retainWifiAndIpd = resumeMap || resumeInterrupted,
+    )
+}
+
 internal data class ConfigurationPackageDependencies(
     val worker: Executor,
     val bootCount: Int,
@@ -568,42 +628,40 @@ internal class ConfigurationPackageController(
             if (reported?.version != version) publish(storageError(policy, previous = null))
             return
         }
-        val previous = current.find(version)
-        val afterReboot = current.latest?.let { it.bootCount != boot } ?: (cachedVersionFromEarlierBoot != null)
-        // A Retry can claim an assignment whose first write failed, even if this
-        // version was applied before a different package changed the device.
-        val needsFreshAttempt = current.shouldApply(version, boot, null)
-        val firstClaim = needsFreshAttempt && (delivery.automatic ||
-            reported?.takeIf { it.version == version }?.status == "interrupted")
-        val retryId = delivery.retryId?.takeIf {
-            (firstClaim && it !in previous?.retryIds.orEmpty()) || current.shouldApply(version, boot, it)
-        }
-        val resumeMap = delivery.retryId == null && policy.lbeMapTransfer != null && previous?.retryMapOnDelivery == true
-        val resumeInterrupted = previous?.resume != null
-        val automatic = resumeInterrupted || resumeMap ||
-            ((delivery.automatic || afterReboot) && needsFreshAttempt)
-        if (retryId == null && !automatic) {
-            pending = null
-            if (previous != null && !needsFreshAttempt) {
-                publish(previous)
+        val decision = decidePendingDelivery(
+            journal = current,
+            version = version,
+            bootCount = boot,
+            deliveryAutomatic = delivery.automatic,
+            deliveryRetryId = delivery.retryId,
+            reportedStatus = reported?.takeIf { it.version == version }?.status,
+            hasMapTransfer = policy.lbeMapTransfer != null,
+            cachedVersionFromEarlierBoot = cachedVersionFromEarlierBoot,
+        )
+        val applyDecision = when (decision) {
+            PendingDeliveryDecision.Skip -> {
+                pending = null
+                return
             }
-            return
+            is PendingDeliveryDecision.ReportPrevious -> {
+                pending = null
+                publish(decision.attempt)
+                return
+            }
+            is PendingDeliveryDecision.Apply -> decision
         }
         if (boot < 0 || !sdkReady) return
         val applyScalars = dependencies.scalarWriter() ?: return
         if (wifiPolicy != null && !wifi.canAcceptPolicy()) return
 
-        val bootReapply = (resumeInterrupted && previous?.bootReapply == true) ||
-            (afterReboot && retryId == null &&
-                (cachedVersionFromEarlierBoot == version || (previous != null && previous.bootCount != boot)))
         pending = null
-        startAttempt(policy, previous, retryId, applyScalars,
-            overwriteScalars = previous?.resume?.overwriteScalars == true || bootReapply || (retryId != null && afterReboot),
-            checkExistingWifi = previous?.resume?.checkExistingWifi ?: (retryId == null && !bootReapply),
-            bootReapply = bootReapply,
-            retainedIpd = delivery.retainedIpd ?: if (resumeMap || resumeInterrupted) retainAcceptedIpd(policy, policy) else null,
-            forceMapRecovery = retryId != null || resumeInterrupted,
-            retainWifiForMapResume = resumeMap || resumeInterrupted,
+        startAttempt(policy, applyDecision.previous, applyDecision.retryId, applyScalars,
+            overwriteScalars = applyDecision.overwriteScalars,
+            checkExistingWifi = applyDecision.checkExistingWifi,
+            bootReapply = applyDecision.bootReapply,
+            retainedIpd = delivery.retainedIpd ?: if (applyDecision.retainWifiAndIpd) retainAcceptedIpd(policy, policy) else null,
+            forceMapRecovery = applyDecision.recoverMap,
+            retainWifiForMapResume = applyDecision.retainWifiAndIpd,
             isCurrent = delivery.isCurrent)
     }
 
