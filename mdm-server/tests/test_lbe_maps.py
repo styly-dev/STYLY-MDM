@@ -4,6 +4,8 @@ import hashlib
 import io
 import os
 import shutil
+import stat
+import struct
 import threading
 import time
 import zipfile
@@ -24,6 +26,32 @@ def make_zip(files):
         for name, content in files.items():
             archive.writestr(name, content)
     return output.getvalue()
+
+
+def make_zip64(*, saturated=False, locator_offset_adjustment=0, disk=0, extension=b"",
+               count_delta=0, size_delta=0):
+    data = bytearray(make_zip({"mapinfo.json": b"{}"}))
+    eocd = data.rfind(b"PK\x05\x06")
+    disk_no, cd_disk, disk_count, total_count, cd_size, cd_offset, comment_length = struct.unpack_from(
+        "<4H2IH", data, eocd + 4,
+    )
+    classic_end = data[eocd:]
+    del data[eocd:]
+    zip64_offset = eocd
+    data.extend(struct.pack(
+        "<4sQ2H2I4Q", b"PK\x06\x06", 44 + len(extension) + size_delta, 45, 45, disk, cd_disk,
+        disk_count, total_count, cd_size, cd_offset,
+    ))
+    data.extend(extension)
+    data.extend(struct.pack("<4sIQI", b"PK\x06\x07", 0,
+                            zip64_offset + locator_offset_adjustment, 1))
+    if saturated:
+        disk_count = total_count = 0xffff
+        cd_size = cd_offset = 0xffffffff
+    struct.pack_into("<4H2IH", classic_end, 4, disk_no, cd_disk, disk_count,
+                     total_count + count_delta, cd_size, cd_offset, comment_length)
+    data.extend(classic_end)
+    return bytes(data)
 
 
 async def upload(store, *, filename="venue-map.zip", data=None, fields=None, quote_fields=True, raw_body=None):
@@ -303,6 +331,94 @@ def test_upload_rejects_large_directory_before_opening_the_zip(tmp_path, monkeyp
     status, error = asyncio.run(upload(store, data=data))
     assert status == 400
     assert "central directory" in error["error"]
+    assert store.list_maps() == []
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"saturated": True}, {"extension": struct.pack("<HI", 0xcafe, 0)}],
+                         ids=["non-saturated-eocd", "saturated-eocd", "extensible-data"])
+def test_upload_accepts_single_disk_zip64(tmp_path, kwargs):
+    store = LbeMapStore(tmp_path / "maps")
+
+    data = make_zip64(**kwargs)
+    status, reference = asyncio.run(upload(store, data=data))
+
+    assert status == 200
+    assert store.path_for(reference).read_bytes() == data
+
+
+def test_upload_accepts_zip64_members_from_a_standard_writer(tmp_path, monkeypatch):
+    store = LbeMapStore(tmp_path / "maps")
+    with monkeypatch.context() as writer:
+        writer.setattr(zipfile, "ZIP64_LIMIT", 1)
+        data = make_zip({"mapinfo.json": b"{}", "map.bin": b"map"})
+    assert b"PK\x06\x07" in data
+
+    status, reference = asyncio.run(upload(store, data=data))
+
+    assert status == 200
+    assert store.path_for(reference).read_bytes() == data
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"locator_offset_adjustment": 1},
+    {"disk": 1},
+    {"count_delta": 1},
+    {"size_delta": 1},
+], ids=["wrong-zip64-offset", "multi-disk", "classic-count-mismatch", "end-length-mismatch"])
+def test_upload_rejects_inconsistent_zip64_end_records(tmp_path, kwargs):
+    store = LbeMapStore(tmp_path / "maps")
+
+    status, _ = asyncio.run(upload(store, data=make_zip64(**kwargs)))
+
+    assert status == 400
+    assert store.list_maps() == []
+
+
+@pytest.mark.parametrize(("limit", "value"), [
+    ("MAX_LBE_MAP_ENTRIES", 0),
+    ("MAX_LBE_MAP_DIRECTORY_BYTES", 46),
+])
+def test_upload_limits_zip64_directory_before_opening_zipfile(tmp_path, monkeypatch, limit, value):
+    store = LbeMapStore(tmp_path / "maps")
+    data = make_zip64(saturated=True)
+    monkeypatch.setattr(lbe_maps, limit, value)
+
+    def unexpected_zip_open(*_args, **_kwargs):
+        raise AssertionError("ZipFile must not open an oversized Zip64 directory")
+
+    monkeypatch.setattr(lbe_maps.zipfile, "ZipFile", unexpected_zip_open)
+    status, error = asyncio.run(upload(store, data=data))
+
+    assert status == 400
+    assert "central directory" in error["error"]
+    assert store.list_maps() == []
+
+
+@pytest.mark.parametrize("kind", ["symlink", "encrypted", "unsupported-compression", "name-mismatch"])
+def test_upload_rejects_unsafe_or_inconsistent_zip_entry(tmp_path, kind):
+    store = LbeMapStore(tmp_path / "maps")
+    info = zipfile.ZipInfo("mapinfo.json")
+    if kind == "symlink":
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED) as zipped:
+        zipped.writestr(info, b"{}")
+    data = bytearray(output.getvalue())
+    central = data.rfind(b"PK\x01\x02")
+    local = data.find(b"PK\x03\x04")
+    if kind == "encrypted":
+        struct.pack_into("<H", data, central + 8, struct.unpack_from("<H", data, central + 8)[0] | 1)
+        struct.pack_into("<H", data, local + 6, struct.unpack_from("<H", data, local + 6)[0] | 1)
+    elif kind == "unsupported-compression":
+        struct.pack_into("<H", data, central + 10, 99)
+        struct.pack_into("<H", data, local + 8, 99)
+    elif kind == "name-mismatch":
+        data[local + 30] = ord("x")
+
+    status, _ = asyncio.run(upload(store, data=bytes(data)))
+
+    assert status == 400
     assert store.list_maps() == []
 
 

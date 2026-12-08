@@ -15,7 +15,8 @@ import tempfile
 import time
 import zlib
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,8 @@ MAX_LBE_MAP_PATH_LENGTH = 1024
 LBE_MAP_CHUNK_SIZE = 1024 * 1024
 LBE_MAP_STAGING_PREFIX = ".lbe-map-upload-"
 LBE_MAP_STAGING_MAX_AGE_SECONDS = 24 * 60 * 60
+_ZIP64_LOCATOR = struct.Struct("<4sIQI")
+_ZIP64_END = struct.Struct("<4sQ2H2I4Q")
 _SHA256_PATTERN = re.compile(r"[a-f0-9]{64}\Z")
 
 
@@ -309,23 +312,42 @@ class LbeMapStore:
         shutil.rmtree(path)
 
     @staticmethod
-    def _check_directory(archive: Path) -> None:
+    def _check_directory(archive: Path) -> tuple[int, bytes] | None:
         # Check bounds before ZipFile allocates its directory and entry list.
         with archive.open("rb") as handle:
             size = handle.seek(0, os.SEEK_END)
-            tail_start = max(0, size - EOCD_MIN_SIZE - MAX_EOCD_COMMENT - 20)
+            tail_start = max(0, size - EOCD_MIN_SIZE - MAX_EOCD_COMMENT - _ZIP64_LOCATOR.size)
             handle.seek(tail_start)
             tail = handle.read()
             pos = tail.rfind(EOCD_SIGNATURE)
             if pos < 0 or len(tail) - pos < EOCD_MIN_SIZE:
                 raise zipfile.BadZipFile("Missing end of central directory")
-            disk, start_disk, local_count, count, directory_size, start, comment_size = struct.unpack_from(
-                "<4H2IH", tail, pos + len(EOCD_SIGNATURE),
-            )
-            if (disk or start_disk or local_count != count
-                    or pos + EOCD_MIN_SIZE + comment_size != len(tail)
-                    or start + directory_size != tail_start + pos
-                    or (pos >= 20 and tail[pos - 20:pos - 16] == b"PK\x06\x07")):
+            *classic, comment_size = struct.unpack_from("<4H2IH", tail, pos + len(EOCD_SIGNATURE))
+            if pos + EOCD_MIN_SIZE + comment_size != len(tail):
+                raise zipfile.BadZipFile("Invalid central directory comment length")
+
+            directory_end = tail_start + pos
+            locator = pos - _ZIP64_LOCATOR.size
+            extended = False
+            if locator >= 0 and tail[locator:locator + 4] == b"PK\x06\x07":
+                _, locator_disk, record_offset, disks = _ZIP64_LOCATOR.unpack_from(tail, locator)
+                available = tail_start + locator - record_offset
+                if locator_disk != 0 or disks != 1 or available < _ZIP64_END.size:
+                    raise zipfile.BadZipFile("Invalid Zip64 locator")
+                handle.seek(record_offset)
+                sig, record_size, _, _, *fields = _ZIP64_END.unpack(handle.read(_ZIP64_END.size))
+                if sig != b"PK\x06\x06" or record_size + 12 != available:
+                    raise zipfile.BadZipFile("Invalid Zip64 end of central directory")
+                markers = (0xffff, 0xffff, 0xffff, 0xffff, 0xffffffff, 0xffffffff)
+                if any(old not in (value, marker) for old, value, marker in zip(classic, fields, markers)):
+                    raise zipfile.BadZipFile("Inconsistent Zip64 central directory")
+                disk, start_disk, local_count, count, directory_size, start = fields
+                directory_end = record_offset
+                extended = available > _ZIP64_END.size
+            else:
+                disk, start_disk, local_count, count, directory_size, start = classic
+
+            if disk or start_disk or local_count != count or start + directory_size != directory_end:
                 raise zipfile.BadZipFile("Invalid or unsupported central directory")
             if count > MAX_LBE_MAP_ENTRIES or directory_size > MAX_LBE_MAP_DIRECTORY_BYTES:
                 raise LbeMapError("Map ZIP central directory exceeds its limits", 400)
@@ -340,11 +362,39 @@ class LbeMapStore:
             if handle.tell() != start + directory_size:
                 raise zipfile.BadZipFile("Central directory entry count does not match")
 
+            if extended:
+                # Older ZipFile readers assume a fixed-size Zip64 end record.
+                # The upload limits ensure all resolved fields fit a classic end record.
+                return directory_end, struct.pack("<4s4H2IH", EOCD_SIGNATURE, 0, 0, count, count,
+                                                  directory_size, start, 0)
+            return None
+
+    @staticmethod
+    @contextmanager
+    def _open_checked_zip(archive: Path) -> Iterator[zipfile.ZipFile]:
+        replacement = LbeMapStore._check_directory(archive)
+        if replacement is None:
+            with zipfile.ZipFile(archive) as zipped:
+                yield zipped
+            return
+        # Validate using the same directory on every supported Python version.
+        # Preserve the uploaded bytes for storage and content-addressed downloads.
+        remaining, end = replacement
+        with archive.open("rb") as source, tempfile.TemporaryFile(dir=archive.parent) as view:
+            while remaining:
+                chunk = source.read(min(remaining, LBE_MAP_CHUNK_SIZE))
+                if not chunk:
+                    raise zipfile.BadZipFile("Truncated central directory")
+                view.write(chunk)
+                remaining -= len(chunk)
+            view.write(end)
+            with zipfile.ZipFile(view) as zipped:
+                yield zipped
+
     @staticmethod
     def _validate_zip(archive: Path) -> None:
         try:
-            LbeMapStore._check_directory(archive)
-            with zipfile.ZipFile(archive, "r") as zipped:
+            with LbeMapStore._open_checked_zip(archive) as zipped:
                 entries = zipped.infolist()
                 if not entries:
                     raise LbeMapError("Map ZIP contains no files", 400)

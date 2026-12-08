@@ -311,8 +311,9 @@ assigning it or moving headsets into a group that uses it. Clearing an
 assignment leaves the headset's current settings in place. Update the client
 on the target headsets before relying on this order in a single deployment.
 
-The server accepts standard LBE ZIPs up to 512 MiB and stores them by SHA-256
-under `lbe-maps/` in the MDM data directory. The server deduplicates matching
+The server accepts single-disk ZIP and Zip64 venue maps up to 512 MiB. Before
+opening the ZIP it limits the central directory to 10,000 entries and 16 MiB.
+It stores the original upload by SHA-256 under `lbe-maps/` in the MDM data directory. The server deduplicates matching
 bytes. Re-uploading the original ZIP checks the stored bytes against their
 SHA-256 and repairs a missing, truncated or corrupted archive when its
 registered metadata is intact. On POSIX, the server restricts the library root to
