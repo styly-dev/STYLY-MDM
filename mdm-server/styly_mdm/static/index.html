@@ -481,6 +481,9 @@
     .settings-range output { min-width: 4ch; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
     .settings-networks { display: flex; flex-direction: column; gap: 8px; align-items: stretch; }
     .settings-networks .push-note { margin-top: 0; }
+    .wifi-connection-warning { background: #2e1e24; color: #f4d7d9; border: 1px solid #71414a; border-left: 3px solid #fa8386; border-radius: 6px; padding: 9px 12px; font-size: 12px; line-height: 1.45; }
+    .wifi-connection-warning strong { display: block; color: #ffaaaa; font-size: 13px; margin-bottom: 3px; }
+    .settings-value:disabled .wifi-connection-warning { display: none; }
     .settings-networks > .btn-outline { align-self: flex-start; }
     .wifi-network { padding: 12px; background: var(--bg-card); border: 1px solid var(--border-soft); border-radius: 8px; }
     .wifi-network-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }

@@ -529,7 +529,11 @@
       <small class="wifi-warning" data-wifi-hidden-warning role="alert" ${conflicts.autoReturnWithHidden ? '' : 'hidden'}>Turn off auto-return or uncheck Hidden network.</small>
     </div>`;
     return `<div class="settings-networks">
-      <div class="push-note">${value.prioritize_networks ? 'Android auto-connects only to the first network. The headset tries the list in order when needed.' : WIFI_ANDROID_HELP} If none connect, the headset may go offline in MDM.</div>
+      <div class="wifi-connection-warning" role="note">
+        <strong>Headsets may lose their connection to MDM</strong>
+        If none of these networks work, you may need to reconnect each headset in person. Keep a known working network in the list before deploying.
+      </div>
+      <div class="push-note">${value.prioritize_networks ? 'Android auto-connects only to the first network. The headset tries the list in order when needed.' : WIFI_ANDROID_HELP}</div>
       ${rows}
       ${priorityControls}
       <button type="button" class="btn-outline" data-policy-action="add-network" data-setting="${esc(item.id)}" ${!managed || networks.length >= MAX_WIFI_NETWORKS ? 'disabled' : ''}>Add Wi-Fi network</button>
