@@ -327,7 +327,9 @@ It survives a WebSocket reconnect. A server restart invalidates outstanding
 credentials and the device receives a fresh credential when it reconnects.
 While the device stays connected, a battery update within ten minutes of expiry
 triggers an ordinary delivery of the current policy with a renewed credential.
-The download endpoint continues to reject expired credentials.
+After an HTTP 401 or 403 the headset keeps the partial ZIP and waits for a
+new download credential. A delivery with a renewed credential resumes from
+the saved byte offset.
 The map endpoint streams the original library ZIP through the Push Files artifact
 sender. The server holds one slot from the shared transfer pool while writing the
 response. If all slots remain busy, the map endpoint returns a queued response;

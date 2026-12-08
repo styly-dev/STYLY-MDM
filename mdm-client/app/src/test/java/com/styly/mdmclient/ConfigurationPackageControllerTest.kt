@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -508,7 +509,7 @@ class ConfigurationPackageControllerTest {
     }
 
     @Test
-    fun `permanent map failures wait for explicit retry and transient failures resume on live delivery`() {
+    fun `invalid map credentials block same-token retry and allow a renewed token`() {
         val policy = mapPackagePayload()
         val permanent = PackageHarness()
         permanent.mapDownloadFailure = java.io.IOException("HTTP 404")
@@ -519,17 +520,43 @@ class ConfigurationPackageControllerTest {
         permanent.receiveAndRunWorkers(JSONObject(policy.toString()).put("retry_id", RETRY_ID))
         assertEquals(1, permanent.mapImportCount)
 
-        val transient = PackageHarness()
-        transient.mapDownloadFailure = RetryableMapDownloadException("HTTP 403")
-        transient.receiveAndRunWorkers(policy)
+        val failedScalars = mutableSetOf("brightness")
+        val transient = PackageHarness(failedScalars = failedScalars)
+        val credentialedPolicy = mapPackagePayload()
+        transient.mapDownloadFailure = RetryableMapDownloadException("HTTP 401", awaitsFreshCredential = true)
+        transient.receiveAndRunWorkers(credentialedPolicy)
         assertTrue(checkNotNull(transient.attempt()).retryMapOnDelivery)
+        val failedCredential = checkNotNull(transient.attempt()).retryMapCredentialHash
+        assertNotNull(failedCredential)
+        assertEquals("failed", transient.attempt()?.results?.getJSONObject("brightness")?.getString("status"))
         assertFalse(checkNotNull(transient.controller.resultSnapshot()).has("retry_map_on_delivery"))
-        val restarted = transient.restart(bootCount = 133)
+        transient.receiveAndRunWorkers(credentialedPolicy)
+        assertEquals(1, transient.mapDownloadCount)
+        assertEquals(failedCredential, transient.attempt()?.retryMapCredentialHash)
+
+        // A Retry for another setting still runs; the rejected credential is omitted from map acquisition.
+        failedScalars.clear()
+        transient.receiveAndRunWorkers(JSONObject(credentialedPolicy.toString()).put("retry_id", RETRY_ID))
+        assertEquals(1, transient.mapDownloadCount)
+        assertEquals("applied", transient.attempt()?.results?.getJSONObject("brightness")?.getString("status"))
+        assertEquals(failedCredential, transient.attempt()?.retryMapCredentialHash)
+
+        // A process restart applies the cached policy without its token and keeps the rejection marker.
+        val restarted = transient.restart(deferSdk = true)
+        restarted.enableSdk()
+        assertEquals(1, restarted.mapDownloadCount)
+        assertEquals(failedCredential, restarted.attempt()?.retryMapCredentialHash)
+        restarted.receiveAndRunWorkers(credentialedPolicy)
+        assertEquals(1, restarted.mapDownloadCount)
+        assertEquals(failedCredential, restarted.attempt()?.retryMapCredentialHash)
+
+        transient.mapDownloadFailure = null
         restarted.mapDownloadFailure = null
-        restarted.receiveAndRunWorkers(policy)
+        restarted.receiveAndRunWorkers(credentialedPolicy.put("lbe_map_token", "renewed-credential"))
         assertEquals(1, restarted.mapImportCount)
         assertEquals(2, restarted.mapDownloadCount)
         assertFalse(checkNotNull(restarted.attempt()).retryMapOnDelivery)
+        assertNull(restarted.attempt()?.retryMapCredentialHash)
     }
 
     @Test
@@ -555,6 +582,109 @@ class ConfigurationPackageControllerTest {
         packages.worker.runAll()
         assertEquals(2, packages.mapDownloadCount)
         assertEquals(1, packages.mapImportCount)
+    }
+
+    @Test
+    fun `same credential redelivery queued during an authentication failure does not restart the download`() {
+        val mapWorker = QueueExecutor()
+        val packages = PackageHarness(deferredMapWorker = mapWorker)
+        packages.mapDownloadFailure = RetryableMapDownloadException("HTTP 401", awaitsFreshCredential = true)
+        val policy = mapPackagePayload()
+
+        packages.receiveAndRunWorkers(policy)
+        assertEquals(0, packages.mapDownloadCount)
+        packages.receiveAndRunWorkers(JSONObject(policy.toString()))
+
+        // The same-token delivery was queued while the original map call was unresolved.
+        mapWorker.runAll()
+        packages.worker.runAll()
+        mapWorker.runAll()
+        packages.worker.runAll()
+
+        assertEquals(1, packages.mapDownloadCount)
+        assertTrue(checkNotNull(packages.attempt()).retryMapOnDelivery)
+        assertNotNull(packages.attempt()?.retryMapCredentialHash)
+    }
+
+    @Test
+    fun `renewed map credential retries after scalar recovery without repeating accepted IPD`() {
+        val packages = PackageHarness()
+        val policy = mapPackagePayload().apply {
+            getJSONObject("settings").put("ipd", 63.5).put("startupApp", "")
+        }
+        packages.mapDownloadFailure = RetryableMapDownloadException("HTTP 401", awaitsFreshCredential = true)
+        packages.scalarDisconnectAfterKey = "startupApp"
+
+        packages.receiveAndRunWorkers(policy)
+
+        val interrupted = checkNotNull(packages.attempt())
+        assertEquals("interrupted", interrupted.status)
+        assertEquals("ACCEPTED_UNVERIFIED", interrupted.results.getJSONObject("ipd").getString("reason"))
+        assertEquals(1, packages.scalarWrites.writeCount("ipd"))
+        assertEquals(1, packages.mapDownloadCount)
+
+        packages.mapDownloadFailure = null
+        packages.receiveAndRunWorkers(JSONObject(policy.toString()).put("lbe_map_token", "renewed-credential"))
+        packages.onMapDownload = {
+            packages.controller.onSdkReady(false)
+            throw StaleConfigurationException()
+        }
+        packages.enableSdk()
+        assertEquals("interrupted", packages.attempt()?.status)
+        assertEquals(2, packages.mapDownloadCount)
+
+        packages.onMapDownload = null
+        packages.enableSdk()
+
+        val resumed = checkNotNull(packages.attempt())
+        assertEquals("complete", resumed.status)
+        assertEquals("MAP_ACTIVE_VERIFIED", resumed.results.getJSONObject("lbeMap").getString("reason"))
+        assertEquals("ACCEPTED_UNVERIFIED", resumed.results.getJSONObject("ipd").getString("reason"))
+        assertEquals(3, packages.mapDownloadCount)
+        assertEquals(1, packages.mapImportCount)
+        assertEquals(1, packages.scalarWrites.writeCount("ipd"))
+        assertEquals(1, packages.scalarWrites.writeCount("brightness"))
+    }
+
+    @Test
+    fun `authentication rejection survives SDK change and suppresses the same renewed token`() {
+        val packages = PackageHarness()
+        val tokens = mutableListOf<String?>()
+        packages.onMapDownload = { transfer ->
+            tokens += transfer?.token
+            when (transfer?.token) {
+                "test-token" -> throw RetryableMapDownloadException("HTTP 401", awaitsFreshCredential = true)
+                "renewed-credential" -> {
+                    packages.controller.onSdkReady(false)
+                    throw RetryableMapDownloadException("HTTP 401", awaitsFreshCredential = true)
+                }
+            }
+        }
+
+        val policy = mapPackagePayload()
+        packages.receiveAndRunWorkers(policy)
+        val firstRejectedHash = checkNotNull(packages.attempt()).retryMapCredentialHash
+        assertNotNull(firstRejectedHash)
+
+        val renewedPolicy = JSONObject(policy.toString()).put("lbe_map_token", "renewed-credential")
+        packages.receiveAndRunWorkers(renewedPolicy)
+        val interrupted = checkNotNull(packages.attempt())
+        val renewedRejectedHash = interrupted.retryMapCredentialHash
+        assertEquals("interrupted", interrupted.status)
+        assertTrue(interrupted.retryMapOnDelivery)
+        assertNotNull(renewedRejectedHash)
+        assertNotEquals(firstRejectedHash, renewedRejectedHash)
+
+        packages.enableSdk()
+        assertEquals(2, packages.mapDownloadCount)
+        packages.receiveAndRunWorkers(renewedPolicy)
+        assertEquals(2, packages.mapDownloadCount)
+
+        packages.receiveAndRunWorkers(JSONObject(policy.toString()).put("lbe_map_token", "fresh-credential"))
+
+        assertEquals(listOf("test-token", "renewed-credential", "fresh-credential"), tokens)
+        assertEquals(3, packages.mapDownloadCount)
+        assertEquals("MAP_ACTIVE_VERIFIED", packages.attempt()?.results?.getJSONObject("lbeMap")?.getString("reason"))
     }
 
     @Test
@@ -2933,6 +3063,8 @@ class ConfigurationPackageControllerTest {
                     val path = File("/tmp/${descriptor.sha256}.zip")
                     if (path.absolutePath == cachedMapPath) {
                         LbeMapAcquisition(path, verifiedCacheHit = true)
+                    } else if (transfer == null) {
+                        throw RetryableMapDownloadException("Map transfer awaits a live policy")
                     } else {
                         mapDownloadCount++
                         onMapDownload?.invoke(transfer)

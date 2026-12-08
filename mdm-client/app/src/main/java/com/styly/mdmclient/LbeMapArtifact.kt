@@ -53,7 +53,11 @@ internal data class LbeMapAcquisition(
 )
 
 /** The next live policy delivery can provide a usable network route or a fresh token. */
-internal class RetryableMapDownloadException(message: String, cause: Throwable? = null) : IOException(message, cause)
+internal class RetryableMapDownloadException(
+    message: String,
+    cause: Throwable? = null,
+    val awaitsFreshCredential: Boolean = false,
+) : IOException(message, cause)
 
 internal fun validatedLbeMapUrl(
     serverOrigin: String,
@@ -171,6 +175,10 @@ internal class LbeMapArtifactStore(
                 failurePolicy = ::mapDownloadFailurePolicy,
             ))
         } catch (failure: PushWorkerException) {
+            if (failure.httpStatus == 401 || failure.httpStatus == 403) {
+                throw RetryableMapDownloadException("Map transfer needs a fresh credential", failure,
+                    awaitsFreshCredential = true)
+            }
             if (failure.recovery == PushFailureRecovery.RetryWithinDeadline) {
                 throw RetryableMapDownloadException("Map transfer interrupted", failure)
             }
@@ -219,8 +227,7 @@ internal class LbeMapArtifactStore(
     private fun mapDownloadFailurePolicy(error: Throwable): ArtifactDownloadFailurePolicy {
         return when (error) {
             is PushWorkerException -> when {
-                error.httpStatus == 401 || error.httpStatus == 403 ->
-                    throw RetryableMapDownloadException("Map transfer needs a fresh credential", error)
+                error.httpStatus == 401 || error.httpStatus == 403 -> ArtifactDownloadFailurePolicy(false, true)
                 error.code == "artifact_unavailable" -> ArtifactDownloadFailurePolicy(false, true)
                 error.code == "download_failed" && error.recovery == PushFailureRecovery.RetryWithinDeadline ->
                     ArtifactDownloadFailurePolicy(true, true)

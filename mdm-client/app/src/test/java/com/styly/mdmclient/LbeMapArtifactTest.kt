@@ -78,43 +78,60 @@ class LbeMapArtifactTest {
     }
 
     @Test
-    fun `interrupted download resumes verified bytes with a new token and survives offline restart`() {
-        val directory = temporary.newFolder("maps")
+    fun `401 and 403 wait for a new token and resume the retained partial`() {
         val source = temporary.newFile("source.zip").also(::writeZip)
         val bytes = source.readBytes()
         val descriptor = descriptorFor(source)
         val split = bytes.size / 2
-        val requests = mutableListOf<Request>()
-        val store = storeWithServer(directory) { request ->
-            requests += request
-            if (requests.size == 1) {
-                response(request, 200, bytes).newBuilder()
-                    .body(Buffer().write(bytes, 0, split).asResponseBody(null, descriptor.size))
-                    .build()
-            } else {
-                response(request, 403, byteArrayOf())
+        for (rejectedStatus in listOf(401, 403)) {
+            val directory = temporary.newFolder("maps-$rejectedStatus")
+            val requests = mutableListOf<Request>()
+            val store = storeWithServer(directory) { request ->
+                requests += request
+                when (requests.size) {
+                    1 -> response(request, 200, bytes).newBuilder()
+                        .body(Buffer().write(bytes, 0, split).asResponseBody(null, descriptor.size))
+                        .build()
+                    else -> response(request, rejectedStatus, byteArrayOf())
+                }
             }
-        }
 
-        assertThrows(RetryableMapDownloadException::class.java) {
-            store.acquire(descriptor, transfer(descriptor), VERSION) { true }
+            val credentialFailure = assertThrows(RetryableMapDownloadException::class.java) {
+                store.acquire(descriptor, transfer(descriptor), VERSION) { true }
+            }
+            assertTrue(credentialFailure.awaitsFreshCredential)
+            assertEquals(rejectedStatus, (credentialFailure.cause as PushWorkerException).httpStatus)
+            val partial = File(directory, "${descriptor.sha256}.part")
+            assertEquals(split.toLong(), partial.length())
+
+            val noCredentialRequests = mutableListOf<Request>()
+            val offlineStore = storeWithServer(directory) { request ->
+                noCredentialRequests += request
+                response(request, 200, bytes)
+            }
+            val offlineFailure = assertThrows(RetryableMapDownloadException::class.java) {
+                offlineStore.acquire(descriptor, null, VERSION) { true }
+            }
+            assertFalse(offlineFailure.awaitsFreshCredential)
+            assertTrue(noCredentialRequests.isEmpty())
+            assertEquals(split.toLong(), partial.length())
+
+            val resumedStore = storeWithServer(directory) { request ->
+                requests += request
+                response(request, 206, bytes.copyOfRange(split, bytes.size)).newBuilder()
+                    .header("Content-Range", "bytes $split-${bytes.lastIndex}/${bytes.size}")
+                    .build()
+            }
+            val file = resumedStore.acquire(descriptor, transfer(descriptor, "fresh-token"), VERSION) { true }.file
+            assertNull(requests[0].header("Range"))
+            assertEquals("bytes=$split-", requests[1].header("Range"))
+            assertEquals("Bearer token", requests[1].header("Authorization"))
+            assertEquals("bytes=$split-", requests[2].header("Range"))
+            assertEquals("Bearer fresh-token", requests[2].header("Authorization"))
+            assertEquals("\"${descriptor.sha256}\"", requests[2].header("If-Match"))
+            assertEquals(file, LbeMapArtifactStore(directory).acquire(descriptor, null, VERSION) { true }.file)
+            assertEquals(descriptor.sha256, descriptorFor(file).sha256)
         }
-        assertEquals(split.toLong(), File(directory, "${descriptor.sha256}.part").length())
-        val resumedStore = storeWithServer(directory) { request ->
-            requests += request
-            response(request, 206, bytes.copyOfRange(split, bytes.size)).newBuilder()
-                .header("Content-Range", "bytes $split-${bytes.lastIndex}/${bytes.size}")
-                .build()
-        }
-        val file = resumedStore.acquire(descriptor, transfer(descriptor, "fresh-token"), VERSION) { true }.file
-        assertNull(requests[0].header("Range"))
-        assertEquals("bytes=$split-", requests[1].header("Range"))
-        assertEquals("Bearer token", requests[1].header("Authorization"))
-        assertEquals("bytes=$split-", requests[2].header("Range"))
-        assertEquals("Bearer fresh-token", requests[2].header("Authorization"))
-        assertEquals("\"${descriptor.sha256}\"", requests[2].header("If-Match"))
-        assertEquals(file, LbeMapArtifactStore(directory).acquire(descriptor, null, VERSION) { true }.file)
-        assertEquals(descriptor.sha256, descriptorFor(file).sha256)
     }
 
     @Test

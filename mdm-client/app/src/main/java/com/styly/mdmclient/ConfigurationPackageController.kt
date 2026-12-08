@@ -10,6 +10,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -17,6 +18,11 @@ import java.util.concurrent.Executors
 internal const val CONFIGURATION_PACKAGES_CAPABILITY = "configuration_packages_v1"
 internal const val CONFIGURATION_LBE_MAP_CAPABILITY = "configuration_lbe_map_v1"
 internal const val CONFIGURATION_SUMMARY_CAPABILITY = "configuration_summary_v1"
+
+private fun mapCredentialHash(token: String?): String? = token?.let {
+    MessageDigest.getInstance("SHA-256").digest(it.toByteArray(Charsets.UTF_8))
+        .joinToString("") { byte -> "%02x".format(byte) }
+}
 
 internal data class ConfigurationVersion(val packageId: String, val revision: String) {
     fun toJson(): JSONObject = JSONObject().put("package_id", packageId).put("revision", revision)
@@ -49,6 +55,7 @@ internal data class ConfigurationAttempt(
     val retryIds: Set<String> = emptySet(),
     val bootReapply: Boolean = false,
     val retryMapOnDelivery: Boolean = false,
+    val retryMapCredentialHash: String? = null,
     val boundaryWrite: BoundaryWrite = BoundaryWrite.FIRST_ASSIGNMENT,
     // Keep live recovery in memory. A same-boot process restart still requires Retry.
     val resume: ConfigurationResume? = null,
@@ -83,6 +90,7 @@ internal data class ConfigurationAttempt(
         .put("boot_count", bootCount)
         .put("retry_ids", JSONArray(retryIds))
         .put("retry_map_on_delivery", true.takeIf { retryMapOnDelivery })
+        .put("retry_map_credential_hash", retryMapCredentialHash)
         // A later map failure or interrupted Retry can replace the original boundary outcome.
         .put("boundary_receipt_required", true.takeIf { requiresBoundaryReceipt })
 
@@ -97,6 +105,7 @@ internal data class ConfigurationAttempt(
                 results = json.getJSONObject("results"),
                 retryIds = (0 until retryIds.length()).map(retryIds::getString).toSet(),
                 retryMapOnDelivery = json.optBoolean("retry_map_on_delivery"),
+                retryMapCredentialHash = json.optString("retry_map_credential_hash").takeIf { it.isNotEmpty() },
                 boundaryWrite = if (json.optBoolean("boundary_receipt_required")) BoundaryWrite.VERIFY_RECEIPT
                     else BoundaryWrite.FIRST_ASSIGNMENT,
             )
@@ -162,6 +171,7 @@ internal fun decidePendingDelivery(
     reportedStatus: String?,
     hasMapTransfer: Boolean,
     cachedVersionFromEarlierBoot: ConfigurationVersion?,
+    incomingMapCredentialHash: String? = null,
 ): PendingDeliveryDecision {
     val previous = journal.find(version)
     val afterReboot = journal.latest?.let { it.bootCount != bootCount }
@@ -173,7 +183,8 @@ internal fun decidePendingDelivery(
     val retryId = deliveryRetryId?.takeIf {
         (firstClaim && it !in previous?.retryIds.orEmpty()) || journal.shouldApply(version, bootCount, it)
     }
-    val resumeMap = deliveryRetryId == null && hasMapTransfer && previous?.retryMapOnDelivery == true
+    val resumeMap = deliveryRetryId == null && hasMapTransfer && previous?.retryMapOnDelivery == true &&
+        (previous.retryMapCredentialHash == null || incomingMapCredentialHash != previous.retryMapCredentialHash)
     val resumeInterrupted = previous?.resume != null
     val automatic = resumeInterrupted || resumeMap ||
         ((deliveryAutomatic || afterReboot) && needsFreshAttempt)
@@ -649,6 +660,7 @@ internal class ConfigurationPackageController(
             reportedStatus = reported?.takeIf { it.version == version }?.status,
             hasMapTransfer = policy.lbeMapTransfer != null,
             cachedVersionFromEarlierBoot = cachedVersionFromEarlierBoot,
+            incomingMapCredentialHash = mapCredentialHash(policy.lbeMapTransfer?.token),
         )
         val applyDecision = when (decision) {
             PendingDeliveryDecision.Skip -> {
@@ -749,6 +761,10 @@ internal class ConfigurationPackageController(
         val invalidMapPolicy = requestedLbeMode && mapDescriptor == null
         val missingSafetyZone = requestedLbeMode && policy.values.opt("securityZone") != true
         val mapRequested = requestedLbeMode && mapDescriptor != null
+        val mapTransfer = policy.lbeMapTransfer?.takeUnless { transfer ->
+            previous?.retryMapCredentialHash != null &&
+                (transfer.token.isNullOrBlank() || previous.retryMapCredentialHash == mapCredentialHash(transfer.token))
+        }
         val previousMap = journal?.latest?.takeIf { it.version.packageId == version.packageId }
             ?.results?.optJSONObject("lbeMap")
         val canReuseMap = !forceMapRecovery && previousMap?.optString("status") == "applied" &&
@@ -757,6 +773,7 @@ internal class ConfigurationPackageController(
         if (interruptedScalars != null && (!isCurrent() || latestReceivedVersion != version)) return false
         // A new explicit Retry also revisits earlier failures, including map work.
         val scalarResume = interruptedScalars?.takeIf { retryId == null }
+        val retryMapOnResume = previous?.retryMapOnDelivery == true && mapTransfer != null
         val previouslyWritten = interruptedScalars?.attemptedWrites.orEmpty()
         val results = if (scalarResume != null) JSONObject(previous.results.toString()) else JSONObject()
         retainedWifi?.let { results.put("wifi", it) }
@@ -775,7 +792,8 @@ internal class ConfigurationPackageController(
             version, boot, retryIds = previous?.retryIds.orEmpty() + listOfNotNull(retryId),
             results = JSONObject(results.toString()),
             bootReapply = bootReapply,
-            retryMapOnDelivery = scalarResume != null && previous.retryMapOnDelivery,
+            retryMapOnDelivery = mapRequested && previous?.retryMapOnDelivery == true,
+            retryMapCredentialHash = previous?.retryMapCredentialHash.takeIf { mapRequested },
             boundaryWrite = when {
                 previous?.requiresBoundaryReceipt == true -> BoundaryWrite.VERIFY_RECEIPT
                 scalarResume != null -> previous.boundaryWrite
@@ -806,7 +824,7 @@ internal class ConfigurationPackageController(
                 if (missingSafetyZone && scalarValues.remove("securityZone") != null) {
                     results.put("securityZone", settingOutcome("failed", reason = "INVALID_VALUE"))
                 }
-            } else if (scalarResume == null && mapRequested) {
+            } else if (mapRequested && (scalarResume == null || retryMapOnResume)) {
                 val descriptor = checkNotNull(mapDescriptor)
                 val binding = checkNotNull(sdkBinding)
                 val mapIsCurrent = { isCurrent() && latestReceivedVersion == version }
@@ -814,14 +832,18 @@ internal class ConfigurationPackageController(
                 activeAttempt = attempt
                 dependencies.lbeMapWorker.execute {
                     var retryMapOnDelivery = false
+                    var retryMapCredentialHash: String? = null
                     var bindingLost = false
                     val mapOutcome = try {
-                        applyMap(descriptor, policy.lbeMapTransfer, version, canReuseMap, managesBoundary, mapIsCurrent, sdkIsCurrent)
+                        applyMap(descriptor, mapTransfer, version, canReuseMap, managesBoundary, mapIsCurrent, sdkIsCurrent)
                     } catch (_: ScalarBindingLost) {
                         bindingLost = true
                         null
-                    } catch (_: RetryableMapDownloadException) {
+                    } catch (failure: RetryableMapDownloadException) {
                         retryMapOnDelivery = true
+                        retryMapCredentialHash = if (failure.awaitsFreshCredential) {
+                            mapCredentialHash(mapTransfer?.token) ?: attempt.retryMapCredentialHash
+                        } else attempt.retryMapCredentialHash
                         LbeOutcome(settingOutcome("failed", reason = "MAP_DOWNLOAD_FAILED"))
                     } catch (_: StaleConfigurationException) {
                         null
@@ -843,7 +865,9 @@ internal class ConfigurationPackageController(
                                     finish(
                                         attempt.copy(
                                             status = "interrupted", results = results,
-                                            resume = ConfigurationResume(overwriteScalars, checkExistingWifi),
+                                            retryMapOnDelivery = retryMapOnDelivery || attempt.retryMapOnDelivery,
+                                            retryMapCredentialHash = retryMapCredentialHash ?: attempt.retryMapCredentialHash,
+                                            resume = ConfigurationResume(overwriteScalars, checkExistingWifi, interruptedScalars),
                                         ),
                                         publishResult = mapIsCurrent(),
                                     )
@@ -856,7 +880,8 @@ internal class ConfigurationPackageController(
                                     scalarValues.remove("securityZone")
                                 }
                                 applyScalarsAndWifi(
-                                    policy, version, attempt.copy(retryMapOnDelivery = retryMapOnDelivery),
+                                    policy, version, attempt.copy(retryMapOnDelivery = retryMapOnDelivery,
+                                        retryMapCredentialHash = retryMapCredentialHash),
                                     results, scalarValues, currentWriter, overwriteScalars,
                                     checkExistingWifi, isCurrent, mapOutcome.verifiedPath, previouslyWritten,
                                 )
