@@ -1,8 +1,10 @@
 # Wi-Fi in configuration packages
 
-Wi-Fi settings support PICO 4 Ultra Enterprise on Android 13 or later on the
-managed LAN. Package deployment and the client implementation are described in
-[configuration packages](DEVELOPMENT.md#configuration-packages).
+Managed Wi-Fi requires a PICO 4 Ultra Enterprise running Android 13 or later
+on the managed LAN. **PUI 5.15.7** (Android 14, on-device TobService 4.3.30)
+is the only firmware verified for updating existing saved networks. See the
+[device verification](DEVELOPMENT.md#saved-network-update-verification) and
+[package deployment guide](DEVELOPMENT.md#configuration-packages).
 
 ## Operator workflow
 
@@ -88,8 +90,10 @@ or switching to a higher-priority network.
 Redelivery of the same revision during the same boot reuses its result. A new
 deployment checks the saved profiles and auto-join flags again. The client
 reuses a secured profile only when the requested profile and its Android network
-ID match the saved evidence. Existing profiles are updated in place. Use
-**Reapply settings** on the headset or reboot it to write managed Wi-Fi again.
+ID match the saved evidence. A boot reapply and **Reapply settings** on the
+headset write the full list, updating existing profiles in place. **Retry**
+does the same for a failed Wi-Fi setting. If the current revision already
+saved Wi-Fi on this boot, retrying another setting preserves that result.
 
 **No managed settings**, or turning off **Manage** for Wi-Fi, stops Wi-Fi management.
 If automatic return disconnected the previous network and the headset is still

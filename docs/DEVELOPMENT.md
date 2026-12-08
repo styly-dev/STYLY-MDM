@@ -424,12 +424,22 @@ applied after the ordinary settings and before the temporary play boundary.
 **Adapter.** MDM adds new profiles with `WifiManager` and records the MAC policy
 it supplied. Managed Wi-Fi requires the ADB provisioning grant `DUMP`.
 Without it, readiness and apply results report `DUMP_PERMISSION_MISSING`.
-Updates read the current MAC policy from `dumpsys wifi` for both MDM-created
-and external profiles. External profiles are updated by ID through TobService.
-A failed candidate does not stop the others. Only after at least one candidate
-is saved and read back does the client set auto-join by saved ID with
-TobService `allowWifiAutoJoin(null, networkId, allowed)`. It confirms the flags
-by reading `WifiConfiguration.allowAutojoin` through reflection.
+Before rewriting a saved network, the adapter reads its MAC randomization
+setting from the configured networks in `dumpsys wifi`. It matches the saved
+network ID and either the full SSID or the masked form observed on PUI 5.15.7.
+An unrecognized or ambiguous dump yields `CONFIG_READ_FAILED` before that
+profile is written. For profiles recorded at creation, the adapter first tries
+`WifiManager.updateNetwork`. For other profiles, or if Android rejects the
+update, it calls `pbsCommonMessageLocked("allow_wifi_auto_join", …)` with the
+saved ID and a configuration whose SSID is null. This update-by-ID payload is
+undocumented in the [PICO Enterprise API reference](https://business.picoxr.com/us/doc/EnterpriseAPI-Intro).
+A missing or nonzero `key_result_code` yields `UPDATE_FAILED`.
+
+The adapter can continue with other candidates after a profile update fails.
+Once at least one candidate is saved and read back, the client sets auto-join
+by saved ID with TobService `allowWifiAutoJoin(null, networkId, allowed)`.
+It confirms the flags by reading `WifiConfiguration.allowAutojoin` through
+reflection.
 
 **Priority mode.** One scheduled worker owns policy operations, adapter writes,
 scan requests and decisions. Application and ongoing
@@ -483,6 +493,21 @@ saved package release before starting Wi-Fi monitoring. If the package release
 could not be saved, the headset can resume its previous assignment until it
 receives the release again.
 The release preserves saved networks and auto-join flags.
+
+##### Saved-network update verification
+
+The November 2026 tests used DEV-005, a PICO 4 Ultra Enterprise running
+PUI 5.15.7, Android 14 and TobService 4.3.30 without a Device Owner.
+A test harness ran the production adapter against two temporary profiles.
+The MDM-created profile updated through `WifiManager` and the externally
+created profile through TobService. We compared the saved IDs, MAC
+randomization settings and DHCP settings before and after each update and
+confirmed that the headset obtained IPv4 on the test access point.
+
+In a separate Console deployment to an externally created WPA2 profile,
+the supplicant reported `WRONG_KEY` for an incorrect password. After deploying
+the correct password, the headset obtained IPv4 on the same saved network ID
+with its original MAC policy.
 
 #### Headset Settings screen
 
