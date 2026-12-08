@@ -147,10 +147,8 @@ internal class LbeMapArtifactStore(
         val partial = File(directory, descriptor.sha256 + ".part")
         prune(descriptor.sha256)
         verifiedCachedFile(descriptor, transferIsCurrent)?.let { return LbeMapAcquisition(it, verifiedCacheHit = true) }
-        val ownership = ownershipRecord(descriptor.sha256)
-        if (ownership.isFile) {
-            Files.deleteIfExists(target.toPath())
-        } else if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+        removeOwnedZip(descriptor.sha256)
+        if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             throw IOException("Map cache path contains an unrecognized file")
         }
         if (partial.length() > descriptor.size) Files.delete(partial.toPath())
@@ -184,12 +182,8 @@ internal class LbeMapArtifactStore(
                 cancellation = cancellation,
                 failurePolicy = ::mapDownloadFailurePolicy,
                 onValidationStart = {
-                    // Record ownership before the downloader promotes the completed partial.
-                    if (!ownership.isFile) {
-                        if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                            throw IOException("Map cache path is already occupied")
-                        }
-                        writeAtomicStateFile(ownership, "", syncStateDirectory)
+                    if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                        throw IOException("Map cache path is already occupied")
                     }
                 },
             ))
@@ -209,6 +203,7 @@ internal class LbeMapArtifactStore(
             Files.deleteIfExists(target.toPath())
             throw IOException("Downloaded map is not a valid ZIP archive")
         }
+        writeAtomicStateFile(ownershipRecord(descriptor.sha256), VERIFIED_ZIP, syncStateDirectory)
         checkCurrent()
         return LbeMapAcquisition(target, verifiedCacheHit = false)
     }
@@ -232,6 +227,15 @@ internal class LbeMapArtifactStore(
 
     private fun ownershipRecord(sha256: String) = File(cacheState, "$sha256.owned")
 
+    private fun removeOwnedZip(sha256: String) {
+        val record = ownershipRecord(sha256)
+        if (!record.isFile) return
+        // Older clients could leave an empty record without ever installing a ZIP.
+        val verified = record.readText() == VERIFIED_ZIP
+        Files.delete(record.toPath())
+        if (verified) Files.deleteIfExists(File(directory, "$sha256.zip").toPath())
+    }
+
     // Called on the serial map worker only after PICO reports this exact ZIP active.
     fun recordActiveMap(descriptor: LbeMapDescriptor) {
         if (!activeRecord.exists() || activeRecord.readText() != descriptor.sha256) {
@@ -250,8 +254,7 @@ internal class LbeMapArtifactStore(
                 if (!record.name.endsWith(".owned")) continue
                 val sha = record.name.removeSuffix(".owned")
                 if (!SHA256.matches(sha) || sha == requested || sha == activeSha) continue
-                Files.deleteIfExists(File(directory, "$sha.zip").toPath())
-                Files.delete(record.toPath())
+                removeOwnedZip(sha)
             }
         }
         val files = directory.listFiles() ?: throw IOException("Map cache directory could not be listed")
@@ -284,6 +287,7 @@ internal class LbeMapArtifactStore(
     }
 
     companion object {
+        private const val VERIFIED_ZIP = "verified"
         private val SHA256 = Regex("[a-f0-9]{64}")
         private val PART_NAME = Regex("[a-f0-9]{64}\\.part")
     }

@@ -334,6 +334,37 @@ class LbeMapArtifactTest {
         LbeMapTransfer(validPath().replace(HASH, descriptor.sha256), token, ORIGIN, DEVICE_ID)
 
     @Test
+    fun `failed download does not claim a manually installed replacement ZIP`() {
+        val directory = temporary.newFolder("maps")
+        val a = mapFixture("a", "operator replacement")
+        val b = mapFixture("b", "next map")
+        val failed = storeWithServer(directory) { request -> response(request, 200, ByteArray(a.bytes.size)) }
+        assertThrows(IOException::class.java) {
+            failed.acquire(a.descriptor, transfer(a.descriptor), VERSION) { true }
+        }
+
+        val manual = File(directory, "${a.descriptor.sha256}.zip").apply { writeBytes(a.bytes) }
+        val restarted = storeWithServer(directory) { request -> response(request, 200, b.bytes) }
+        restarted.acquire(b.descriptor, transfer(b.descriptor), VERSION) { true }
+        assertTrue(manual.isFile)
+        assertTrue(a.bytes.contentEquals(manual.readBytes()))
+    }
+
+    @Test
+    fun `legacy pre-validation marker does not grant ownership of an operator ZIP`() {
+        val directory = temporary.newFolder("maps")
+        val a = mapFixture("a", "operator map")
+        val b = mapFixture("b", "next map")
+        val state = File(directory, ".cache-state").apply { mkdir() }
+        File(state, "${a.descriptor.sha256}.owned").createNewFile()
+        val manual = File(directory, "${a.descriptor.sha256}.zip").apply { writeBytes(a.bytes) }
+
+        storeWithServer(directory) { request -> response(request, 200, b.bytes) }
+            .acquire(b.descriptor, transfer(b.descriptor), VERSION) { true }
+        assertTrue(manual.isFile)
+    }
+
+    @Test
     fun `confirmed map survives unconfirmed downloads until replacement is confirmed`() {
         val directory = temporary.newFolder("maps")
         val a = mapFixture("map-a", "active map A")
