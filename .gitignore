@@ -25,7 +25,6 @@ venv/
 mdm-client/.gradle/
 mdm-client/build/
 mdm-client/app/build/
-mdm-client/app/.cxx/
 mdm-client/local.properties
 *.apk
 *.aab

@@ -13,6 +13,4 @@ def test_configuration_packages_v1_console_behavior() -> None:
     subprocess.run(
         [node, "--test", str(script)],
         check=True,
-        capture_output=True,
-        text=True,
     )

@@ -13,6 +13,4 @@ def test_manage_groups_ui_behavior() -> None:
     subprocess.run(
         [node, "--test", str(script)],
         check=True,
-        capture_output=True,
-        text=True,
     )
