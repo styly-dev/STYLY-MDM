@@ -1941,6 +1941,16 @@ async def package_handler(request: web.Request) -> web.Response:
         body = await _small_json_body(request)
         profile = _find_package(package_id)
         configuration_packages.check_expected_revision(body, profile["edit_revision"])
+        if request.method == "PATCH":
+            if body.keys() - {"name", "expected_revision"}:
+                raise PackageError("Package rename accepts only name and expected_revision")
+            name = configuration_packages.validate_name(body.get("name"))
+            if name != profile["name"]:
+                profile = {**profile, "name": name, "edit_revision": str(uuid.uuid4())}
+                _save_package(package_id, profile)
+                await broadcast_group_list()
+            return web.json_response(_editor_package(package_id, profile), headers={"Cache-Control": "no-store"})
+
         if any(group.package_id == package_id for group in _configuration.groups.values()):
             raise PackageError("Configuration package is assigned to a group", 409, "package_assigned")
         _save_package(package_id, None)
@@ -4329,6 +4339,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/packages", package_catalog_handler)
     app.router.add_post("/api/packages", package_create_handler)
     app.router.add_get("/api/packages/{package_id}", package_handler)
+    app.router.add_patch("/api/packages/{package_id}", package_handler)
     app.router.add_delete("/api/packages/{package_id}", package_handler)
     app.router.add_post("/api/packages/{source_id}/duplicate", package_create_handler)
     app.router.add_post("/api/packages/{package_id}/save-and-deploy", package_save_and_deploy_handler)

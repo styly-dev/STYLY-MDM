@@ -2365,6 +2365,80 @@ test('save and deploy sends the edited name and settings in one confirmed reques
   assert.match(fixture.editorControls['[data-package-publication]'].textContent, /Loaded version r1/);
 });
 
+test('renaming a package saves only its name and leaves explicit deployment available', async () => {
+  let latest = profile({ settings: { wifi: { managed: false, value: {
+    auto_return: false,
+    prioritize_networks: true,
+    networks: [{ ssid: 'Office', security: 'OPEN', hidden: false }],
+  } } } });
+  const fixture = createHarness(({ method, url, body }) => {
+    if (url === '/api/packages/pkg' && method === 'GET') return response(latest);
+    if (url === '/api/packages/pkg' && method === 'PATCH') {
+      assert.deepEqual(body, { name: 'Gallery', expected_revision: 'edit1' });
+      latest = { ...latest, name: body.name, edit_revision: 'edit2' };
+      return response(latest);
+    }
+    if (url === '/api/packages/pkg/save-and-deploy' && method === 'POST') {
+      latest = { ...latest, settings: body.settings, edit_revision: 'edit3', published_revision: 'r2' };
+      return response(latest);
+    }
+    assert.fail(`Unexpected request: ${method} ${url}`);
+  });
+  fixture.broadcast({ packages: [latest] });
+  await fixture.controller.showPackages('pkg');
+  assert.equal(fixture.editorButtons.deploy.textContent, 'Deploy');
+
+  fixture.edit({ dataset: { packageName: '' }, value: 'Gallery', type: 'text' });
+  assert.equal(fixture.editorButtons.deploy.textContent, 'Save name');
+  assert.equal(fixture.editorButtons.deploy.disabled, false);
+  await fixture.editClick('deploy');
+
+  assert.deepEqual(fixture.requests.map(({ url, method }) => [url, method]), [
+    ['/api/packages/pkg', 'GET'], ['/api/packages/pkg', 'PATCH'],
+  ]);
+  assert.equal(fixture.confirmations.length, 0);
+  assert.match(fixture.packageList.innerHTML, /Gallery/);
+  assert.match(fixture.packagePanel.innerHTML, /data-package-name maxlength="64" value="Gallery"/);
+  assert.equal(fixture.editorButtons.discard.disabled, true);
+  assert.equal(fixture.editorButtons.deploy.textContent, 'Deploy',
+    'after the rename, the button offers explicit redeployment of the published package');
+
+  await fixture.editClick('deploy');
+  assert.equal(fixture.requests.at(-1).url, '/api/packages/pkg/save-and-deploy');
+  assert.equal(fixture.requests.at(-1).method, 'POST');
+  assert.equal(fixture.requests.at(-1).body.expected_impact, 'impact1');
+  assert.equal(fixture.confirmations.length, 1);
+  assert.match(fixture.confirmations[0], /Deploy "Gallery"/);
+});
+
+test('renaming with setting edits still saves and deploys them together', async () => {
+  let latest = profile({ name: 'Studio' });
+  const fixture = createHarness(({ method, url, body }) => {
+    if (url === '/api/packages/pkg' && method === 'GET') return response(latest);
+    if (url === '/api/packages/pkg/save-and-deploy' && method === 'POST') {
+      latest = { ...latest, name: body.name, settings: body.settings,
+        edit_revision: 'edit2', published_revision: 'r1' };
+      return response(latest);
+    }
+    assert.fail(`Unexpected request: ${method} ${url}`);
+  });
+  fixture.broadcast({ packages: [latest] });
+  await fixture.controller.showPackages('pkg');
+  fixture.edit({ dataset: { packageName: '' }, value: 'Gallery', type: 'text' });
+  fixture.edit({ dataset: { manage: 'brightness' }, checked: true });
+  fixture.edit({ dataset: { setting: 'brightness' }, type: 'range', value: '81' });
+  assert.equal(fixture.editorButtons.deploy.dataset.policyAction, 'deploy');
+  assert.equal(fixture.editorButtons.deploy.textContent, 'Save & deploy');
+
+  await fixture.editClick('deploy');
+
+  assert.deepEqual(fixture.requests.map(({ url, method }) => [url, method]), [
+    ['/api/packages/pkg', 'GET'], ['/api/packages/pkg', 'GET'], ['/api/packages/pkg/save-and-deploy', 'POST'],
+  ]);
+  assert.equal(fixture.requests.at(-1).body.name, 'Gallery');
+  assert.equal(fixture.requests.at(-1).body.settings.brightness.value, 81);
+});
+
 test('duplicating a package copies saved settings and opens an unpublished package', async () => {
   const source = profile({ name: 'Office', editRevision: 'edit1', publishedRevision: 'published1' });
   const duplicate = profile({ id: 'copy', name: 'Office (copy)', editRevision: 'edit2', publishedRevision: null });
@@ -2557,6 +2631,10 @@ test('a save conflict preserves independent edits and replaces overlapping value
   let latest = profile();
   const fixture = createHarness(({ method, body }) => {
     if (method === 'GET') return response(latest);
+    if (method === 'PATCH') {
+      latest = { ...latest, name: body.name, edit_revision: 'edit2' };
+      return response(latest);
+    }
     if (body.expected_revision === 'edit1') {
       latest = profile({ editRevision: 'remote', settings: {
         brightness: { managed: true, value: 62 }, autoSleep: { managed: true, value: true },
@@ -2578,10 +2656,13 @@ test('a save conflict preserves independent edits and replaces overlapping value
   assert.match(fixture.editorControls['[data-settings-feedback]'].textContent, /overlapped newer server changes.*Screen brightness/);
   assert.equal(fixture.editorButtons.deploy.disabled, false);
   await fixture.editClick('deploy');
-  assert.equal(fixture.requests.at(-1).body.expected_revision, 'remote');
-  assert.equal(fixture.requests.at(-1).body.name, 'Local name');
-  assert.deepEqual(fixture.requests.at(-1).body.settings.brightness, { managed: true, value: 62 });
-  assert.deepEqual(fixture.requests.at(-1).body.settings.autoSleep, { managed: true, value: true });
+  assert.deepEqual(fixture.requests.at(-1), {
+    url: '/api/packages/pkg', method: 'PATCH',
+    body: { name: 'Local name', expected_revision: 'remote' },
+  });
+  assert.deepEqual(latest.settings, {
+    brightness: { managed: true, value: 62 }, autoSleep: { managed: true, value: true },
+  });
 });
 
 test('a Wi-Fi strategy edit conflicts with a remote network addition', async () => {

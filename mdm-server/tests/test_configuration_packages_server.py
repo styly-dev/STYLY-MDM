@@ -784,6 +784,98 @@ def test_shared_publish_and_offline_reconnect_use_latest_published_snapshot(tmp_
     asyncio.run(body())
 
 
+def test_package_rename_preserves_deployments_until_an_explicit_publish(tmp_path):
+    async def body():
+        groups = {"Studio": [DEVICE_ID], "Gallery": [OTHER_ID]}
+        async with _running_server(tmp_path, groups) as (session, base):
+            package = await _create(session, base, "Office")
+            package = await _deploy(session, base, package, settings=_brightness(40))
+            async with (session.ws_connect(base + "/ws/device", autoping=False) as studio,
+                        session.ws_connect(base + "/ws/device", autoping=False) as gallery,
+                        session.ws_connect(base + "/ws/admin") as admin):
+                await _register(studio)
+                await _register(gallery, {**REGISTRATION, "device_id": OTHER_ID})
+                assert await _receive_type(studio, "CONFIGURATION_POLICY") == NO_POLICY
+                assert await _receive_type(gallery, "CONFIGURATION_POLICY") == NO_POLICY
+                await _receive_type(admin, "GROUP_LIST")
+
+                for group, device in (("Studio", studio), ("Gallery", gallery)):
+                    await _assign(session, base, group, package)
+                    assert await _receive_type(device, "CONFIGURATION_POLICY") == _policy(
+                        package, {"brightness": 40}, group=group,
+                    )
+                    await _receive_type(admin, "GROUP_LIST")
+
+                before_profile = dict(server._configuration.packages[package["package_id"]])
+                before_groups = dict(server._configuration.groups)
+                assert all(group.deployment_revision and group.deployment_at_ms
+                           for group in before_groups.values())
+                stale_revision = package["edit_revision"]
+                renamed = await _request(session, "PATCH", base, _path(package), {
+                    "name": "Renamed office", "expected_revision": stale_revision,
+                })
+
+                assert renamed["name"] == "Renamed office"
+                assert renamed["edit_revision"] != stale_revision
+                assert renamed["published_revision"] == before_profile["published_revision"]
+                assert server._configuration.packages[package["package_id"]] == {
+                    **before_profile,
+                    "name": "Renamed office",
+                    "edit_revision": renamed["edit_revision"],
+                }
+                assert server._configuration.groups == before_groups
+                listed = await _receive_type(admin, "GROUP_LIST")
+                assert any(item["name"] == "Renamed office" for item in listed["packages"])
+                await _assert_no_policy(studio)
+                await _assert_no_policy(gallery)
+
+                await _request(session, "PATCH", base, _path(renamed), {
+                    "name": "Stale rename", "expected_revision": stale_revision,
+                }, status=409)
+                await _request(session, "PATCH", base, _path(renamed), {
+                    "name": "Invalid rename", "expected_revision": renamed["edit_revision"],
+                    "settings": _brightness(50),
+                }, status=400)
+                await _request(session, "PATCH", base, _path(renamed), {
+                    "name": "Forbidden rename", "expected_revision": renamed["edit_revision"],
+                }, origin="http://attacker.invalid", status=403)
+                async with session.patch(base + _path(renamed), json={
+                    "name": "Forbidden host", "expected_revision": renamed["edit_revision"],
+                }, headers={"Host": "attacker.invalid"}) as response:
+                    assert response.status == 403
+                await _assert_no_policy(studio)
+                await _assert_no_policy(gallery)
+
+                updated = await _request(session, "POST", base, _path(renamed) + "/save-and-deploy", {
+                    "name": "Renamed and updated", "settings": _brightness(55),
+                    "expected_revision": renamed["edit_revision"],
+                    "expected_impact": renamed["impact"]["token"],
+                })
+                assert updated["name"] == "Renamed and updated"
+                assert updated["published_revision"] != renamed["published_revision"]
+                for group, device in (("Studio", studio), ("Gallery", gallery)):
+                    assert await _receive_type(device, "CONFIGURATION_POLICY") == _policy(
+                        updated, {"brightness": 55}, group=group,
+                    )
+
+                redeployed = await _deploy(session, base, updated)
+                assert redeployed["published_revision"] != updated["published_revision"]
+                for group, device in (("Studio", studio), ("Gallery", gallery)):
+                    assert await _receive_type(device, "CONFIGURATION_POLICY") == _policy(
+                        redeployed, {"brightness": 55}, group=group,
+                    )
+
+            draft = await _create(session, base, "Unpublished")
+            renamed_draft = await _request(session, "PATCH", base, _path(draft), {
+                "name": "Still unpublished", "expected_revision": draft["edit_revision"],
+            })
+            assert renamed_draft["name"] == "Still unpublished"
+            assert renamed_draft["published_revision"] is None
+            assert server._configuration.packages[draft["package_id"]]["published_revision"] is None
+
+    asyncio.run(body())
+
+
 def test_mutations_enforce_origin_draft_cas_impact_and_validation(tmp_path):
     async def body():
         async with _running_server(tmp_path, {"Studio": [DEVICE_ID], "Gallery": [OTHER_ID]},

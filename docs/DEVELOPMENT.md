@@ -106,8 +106,12 @@ the managed settings sent to devices from the saved values.
   Wi-Fi network order and passwords, into a new unpublished package. The editor
   opens the copy under its own name and edit revision. Follow the usual
   **Save & deploy** and group assignment steps to deploy it.
-- **Save & deploy** in the editor saves the edits and publishes a new revision
-  for every group using the package, in one commit. If another console edits
+- **Save name** appears when only the package name has changed. It updates the
+  name in open consoles. Assigned groups keep their current policies and deployment
+  times, and unpublished packages stay unpublished.
+- **Save & deploy** in the editor saves the settings and publishes a new revision
+  for every group using the package, in one commit. Choose **Deploy** on an
+  unchanged published package to send a fresh revision. If another console edits
   the package, use **Reload package** to review the latest saved version.
   Redeploying the saved package from a group leaves the editor available.
   Reload keeps edits to other settings. When both consoles changed the same
@@ -535,6 +539,7 @@ for additional admin DNS names.
 | `GET /api/lbe-maps/{sha256}/download` | The device supplies its deployment revision, device ID and map bearer credential. The response uses the Push Files transfer implementation with a SHA-256 ETag and byte ranges. A `503` with `X-MDM-Transfer-Status: queued` and `Retry-After` asks the device to wait for shared capacity. |
 | `POST /api/packages/{id}/duplicate` | Accepts the new `name` and the source package’s `expected_revision`. Returns the new editor profile. A stale source revision returns 409. |
 | `GET /api/packages/{id}` | Returns package identity and name, `edit_revision`, `published_revision`, the saved editor `settings`, including unchecked settings and Wi-Fi passwords, the editor `sections`, and `impact` with group and device counts and a token. |
+| `PATCH /api/packages/{id}` | Accepts `name` and `expected_revision`. A rename updates `edit_revision`, returns the editor profile, and broadcasts the catalog to open consoles. Published and group deployment revisions and times stay the same. A stale edit revision returns 409. |
 | `POST /api/packages/{id}/save-and-deploy` | Atomically saves `settings` as `{id: {managed, value}}` and deploys a new revision. Supply `expected_revision` equal to the loaded edit token `edit_revision` (null for a new package), and `expected_impact` from the preview. An optional `name` renames the package. |
 | `DELETE /api/packages/{id}` | Deletes an unassigned package. Send a JSON body with `expected_revision` equal to the loaded `edit_revision` (null for a new package). A stale edit revision or a current group assignment returns 409, with `code: "package_assigned"` for the assignment conflict. |
 | `GET`, `POST /api/group-package/deploy?name=...&package_id=...` | GET previews the deployment scope and whether it uses the current deployed version. An empty `package_id=` previews clearing management for the group and sets `clear` to true. The preview includes the current deployment's `wifi_mode`. POST accepts `expected_impact` from the preview, commits the group reference and any new deployment revision together, and returns the committed `GROUP_LIST` snapshot. A package that has never been deployed returns 409. |

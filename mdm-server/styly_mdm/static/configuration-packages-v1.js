@@ -1123,11 +1123,12 @@
       };
     }
 
-    function hasChanges(model) {
-      if (model.name !== model.savedName) return true;
-      return Object.keys(model.draft).some(key => key === 'lbeMap'
+    function packageEdit(model) {
+      const settingsChanged = Object.keys(model.draft).some(key => key === 'lbeMap'
         ? !sameValue(model.draft[key]?.value, model.saved[key]?.value)
         : !sameValue(model.draft[key], model.saved[key]));
+      if (settingsChanged) return 'settings';
+      return model.name !== model.savedName ? 'name' : null;
     }
 
     function updateDeployAction(button, hint, reason) {
@@ -1156,17 +1157,23 @@
       if (!model || !footer) return;
       updateLbeModeControls(model);
       const catalogState = currentCatalogState(model);
-      const changed = hasChanges(model);
+      const changed = packageEdit(model);
       const locked = model.busy || model.uploading || model.conflict || catalogState.stale || catalogState.removed || configurationAvailable === false;
       packagePanel.querySelector('.settings-editor').disabled = locked;
       packagePanel.querySelector('[data-package-name]').disabled = locked;
       footer.querySelector('[data-policy-action="discard"]').disabled = locked || !changed;
+      const primaryButton = footer.querySelector('[data-policy-action="deploy"]');
+      primaryButton.textContent = changed === 'name' ? 'Save name'
+        : !changed && model.publishedRevision ? 'Deploy' : 'Save & deploy';
       let deployReason = '';
       if (model.busy || model.uploading) deployReason = 'Wait for the current package operation to finish.';
       else if (model.conflict) deployReason = 'Select Reload package and review the latest version before deploying.';
       else if (catalogState.removed) deployReason = 'Select another package.';
       else if (catalogState.stale) deployReason = 'Reload package before deploying.';
       else if (configurationAvailable === false) deployReason = 'Configuration packages are unavailable. Wait for the server to recover.';
+      else if (changed === 'name') {
+        if (!model.name.trim()) deployReason = 'Enter a package name before saving.';
+      }
       else if (selectedMapMissing(model)) {
         deployReason = MISSING_LBE_MAP_MESSAGE;
       }
@@ -1176,7 +1183,7 @@
         deployReason = 'Temporary play boundary requires managed LBE mode On and a selected, uploaded map ZIP.';
       }
       else if (!model.name.trim()) deployReason = 'Enter a package name before deploying.';
-      updateDeployAction(footer.querySelector('[data-policy-action="deploy"]'), packagePanel.querySelector('[data-deploy-hint]'), deployReason);
+      updateDeployAction(primaryButton, packagePanel.querySelector('[data-deploy-hint]'), deployReason);
       packagePanel.querySelector('[data-policy-action="delete"]').disabled = locked;
       packagePanel.querySelector('[data-policy-action="duplicate"]').disabled = locked;
       footer.querySelector('.settings-meta').textContent = changed ? 'Unsaved changes' : '';
@@ -1396,6 +1403,9 @@
         let data;
         if (action === 'reload') {
           data = await api(path);
+        } else if (action === 'rename') {
+          writing = true;
+          data = await api(path, 'PATCH', body);
         } else if (action === 'deploy') {
           const fresh = await api(path);
           if (fresh.edit_revision !== model.editRevision) {
@@ -1442,7 +1452,8 @@
         model.error = false;
         model.uploadError = '';
         model.message = action === 'deploy' ? 'Package saved. Deployment started.'
-          : action === 'reload' && hasChanges(model) && !model.mergeNotice
+          : action === 'rename' ? 'Package name saved.'
+          : action === 'reload' && packageEdit(model) && !model.mergeNotice
             ? 'Latest version loaded. Review your unsaved edits before deploying.' : '';
       } catch (error) {
         model.error = true;
@@ -1475,13 +1486,13 @@
     function canSwitchPackage(id) {
       if (!current || current.id === id) return true;
       if (current.busy || current.uploading) return false;
-      return !current.saved || !hasChanges(current) || confirmAction('Discard the unsaved changes in "' + current.savedName + '"?');
+      return !current.saved || !packageEdit(current) || confirmAction('Discard the unsaved changes in "' + current.savedName + '"?');
     }
 
     async function duplicatePackage(model) {
       const catalogState = currentCatalogState(model);
       if (model.busy || model.uploading || model.conflict || catalogState.stale || catalogState.removed || configurationAvailable === false) return;
-      if (hasChanges(model) && !confirmAction('Discard the unsaved changes in "' + model.savedName + '" before duplicating?')) return;
+      if (packageEdit(model) && !confirmAction('Discard the unsaved changes in "' + model.savedName + '" before duplicating?')) return;
       const name = promptForValue('Name for the copied package:', Array.from(model.savedName).slice(0, 57).join('') + ' (copy)');
       if (name === null || !name.trim()) return;
       model.busy = true;
@@ -1922,6 +1933,9 @@
       } else if (action === 'deploy') {
         const name = model.name.trim();
         if (!name) return;
+        if (packageEdit(model) === 'name') {
+          return request(model, 'rename', { name, expected_revision: model.editRevision });
+        }
         let settings;
         try {
           settings = buildPayload(model.sections, model.draft, model.saved, selectedMapMissing(model));
