@@ -16,6 +16,7 @@ internal data class TemporaryPlayBoundaryRecord(
     val target: Boolean,
     val setterBoot: Int?,
     val setterReturned: Boolean,
+    val reservedBeforeWrite: Boolean = false,
 )
 
 internal data class TemporaryPlayBoundaryLedger(
@@ -44,16 +45,18 @@ internal class TemporaryPlayBoundaryFileStore(
         }
         val schema = root.opt("schema") as? Number
             ?: throw JSONException("Invalid temporary boundary ledger schema")
-        if (schema.toDouble() != 2.0) throw JSONException("Invalid temporary boundary ledger schema")
+        val fields = setOf("package_id", "revision", "target", "setter_boot", "setter_returned")
+        val recordFields = when (schema.toDouble()) {
+            2.0 -> fields
+            3.0 -> fields + "reserved_before_write"
+            else -> throw JSONException("Invalid temporary boundary ledger schema")
+        }
         val encodedRevisions = root.optJSONObject("revisions")
             ?: throw JSONException("Missing temporary boundary revisions")
         val revisions = linkedMapOf<String, TemporaryPlayBoundaryRecord>()
         for (key in encodedRevisions.keys()) {
             val value = encodedRevisions.getJSONObject(key)
-            if (value.keys().asSequence().toSet() != setOf(
-                    "package_id", "revision", "target", "setter_boot", "setter_returned",
-                )
-            ) {
+            if (value.keys().asSequence().toSet() != recordFields) {
                 throw JSONException("Invalid temporary boundary record fields")
             }
             val packageId = value.getString("package_id")
@@ -76,12 +79,19 @@ internal class TemporaryPlayBoundaryFileStore(
             if (setterBoot == null && setterReturned) {
                 throw JSONException("Temporary boundary setter result has no boot")
             }
+            // Schema 2 also used a null boot for a consumed, already-matching revision.
+            val reserved = if (value.has("reserved_before_write")) {
+                value.opt("reserved_before_write") as? Boolean
+                    ?: throw JSONException("Invalid temporary boundary reservation")
+            } else false
+            if (reserved && setterBoot != null) throw JSONException("Reserved boundary has a setter boot")
             revisions[key] = TemporaryPlayBoundaryRecord(
                 packageId,
                 revision,
                 target,
                 setterBoot,
                 setterReturned,
+                reserved,
             )
         }
         return TemporaryPlayBoundaryLedger(revisions.toMap())
@@ -94,7 +104,8 @@ internal class TemporaryPlayBoundaryFileStore(
             if (key != revisionKey(record.packageId, record.revision) ||
                 !WifiSettingsProtocol.isValidUuid(record.packageId) ||
                 !WifiSettingsProtocol.isValidUuid(record.revision) ||
-                record.setterBoot == null && record.setterReturned
+                record.setterBoot == null && record.setterReturned ||
+                record.reservedBeforeWrite && record.setterBoot != null
             ) {
                 throw IllegalArgumentException("Invalid temporary boundary ledger record")
             }
@@ -103,11 +114,12 @@ internal class TemporaryPlayBoundaryFileStore(
                 .put("revision", record.revision)
                 .put("target", record.target)
                 .put("setter_boot", record.setterBoot ?: JSONObject.NULL)
-                .put("setter_returned", record.setterReturned))
+                .put("setter_returned", record.setterReturned)
+                .put("reserved_before_write", record.reservedBeforeWrite))
         }
         writeAtomicStateFile(
             file,
-            JSONObject().put("schema", 2).put("revisions", revisions).toString(),
+            JSONObject().put("schema", 3).put("revisions", revisions).toString(),
             syncDirectory,
         )
     }
@@ -121,7 +133,7 @@ internal interface TemporaryPlayBoundaryDevice {
     fun writeBoundary(target: Boolean)
 }
 
-internal enum class BoundaryWrite { ALLOW, REQUIRE_RETRY, VERIFY_RECEIPT }
+internal enum class BoundaryWrite { FIRST_ASSIGNMENT, CONFIRMED_RETRY, REQUIRE_RETRY, VERIFY_RECEIPT }
 
 /** Applies PICO's reboot-delayed temporary play-boundary switch at most once per package revision. */
 internal class TemporaryPlayBoundary(
@@ -147,6 +159,7 @@ internal class TemporaryPlayBoundary(
         }
         when {
             record == null -> settingOutcome("failed", reason = "STORAGE_ERROR")
+            record.reservedBeforeWrite -> settingOutcome("failed", reason = "BOUNDARY_RETRY_REQUIRED")
             record.setterBoot == boot && record.setterReturned -> settingOutcome("waiting", record.target, "BOUNDARY_RESTART_PENDING")
             else -> settingOutcome("failed", reason = "WRITE_FAILED")
         }
@@ -185,7 +198,7 @@ internal class TemporaryPlayBoundary(
             return@synchronized settingOutcome("failed", reason = "BOUNDARY_MAP_REQUIRED")
         }
 
-        if (existing != null) {
+        if (existing != null && !existing.reservedBeforeWrite) {
             val actual = readBoundaryOrNull()
                 ?: return@synchronized settingOutcome("failed", reason = "READ_FAILED")
             if (!mapIsActive(mapPath)) {
@@ -217,14 +230,16 @@ internal class TemporaryPlayBoundary(
         }
         if (!isCurrentSafely(isCurrent)) return@synchronized settingOutcome("failed", before, "READ_FAILED")
 
-        val reserved = TemporaryPlayBoundaryRecord(version.packageId, version.revision, target, null, false)
+        val consumed = TemporaryPlayBoundaryRecord(version.packageId, version.revision, target, null, false)
         if (before == target) {
-            if (!save(ledger.withRecord(key, reserved))) {
+            if (!save(ledger.withRecord(key, consumed))) {
                 return@synchronized settingOutcome("failed", before, "STORAGE_ERROR")
             }
             return@synchronized settingOutcome("applied", before)
         }
-        if (write == BoundaryWrite.REQUIRE_RETRY) {
+        if (write == BoundaryWrite.REQUIRE_RETRY || write == BoundaryWrite.VERIFY_RECEIPT ||
+            (existing != null && write == BoundaryWrite.FIRST_ASSIGNMENT)
+        ) {
             return@synchronized settingOutcome("failed", before, "BOUNDARY_RETRY_REQUIRED")
         }
 
@@ -236,7 +251,7 @@ internal class TemporaryPlayBoundary(
         }
 
         // A crash around the checkpoint or SDK call must leave a durable record.
-        if (!save(ledger.withRecord(key, reserved))) {
+        if (!save(ledger.withRecord(key, consumed.copy(reservedBeforeWrite = true)))) {
             return@synchronized settingOutcome("failed", before, "STORAGE_ERROR")
         }
         val checkpointed = try {
@@ -261,10 +276,13 @@ internal class TemporaryPlayBoundary(
             return@synchronized abortBeforeWrite("READ_FAILED", immediatelyBeforeWrite)
         }
         if (immediatelyBeforeWrite == target) {
+            if (!save(ledger.withRecord(key, consumed))) {
+                return@synchronized settingOutcome("failed", immediatelyBeforeWrite, "STORAGE_ERROR")
+            }
             return@synchronized settingOutcome("applied", immediatelyBeforeWrite)
         }
 
-        val intent = reserved.copy(setterBoot = boot)
+        val intent = consumed.copy(setterBoot = boot)
         if (!save(ledger.withRecord(key, intent))) {
             return@synchronized abortBeforeWrite("STORAGE_ERROR", immediatelyBeforeWrite)
         }

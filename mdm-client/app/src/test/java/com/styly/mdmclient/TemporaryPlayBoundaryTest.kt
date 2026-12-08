@@ -191,6 +191,33 @@ class TemporaryPlayBoundaryTest {
     }
 
     @Test
+    fun `a value matching at the checkpoint consumes the reservation without calling the setter`() {
+        val harness = Harness(boundary = false)
+        val result = harness.apply(target = true) {
+            harness.device.boundary = true
+            true
+        }
+        assertEquals("applied", result.optString("status"))
+        harness.device.boundary = false
+        val retry = harness.apply(target = true, write = BoundaryWrite.CONFIRMED_RETRY)
+        assertEquals("BOUNDARY_READBACK_MISMATCH", retry.optString("reason"))
+        assertEquals(0, harness.device.writeCalls)
+    }
+
+    @Test
+    fun `an interrupted reservation requires confirmation even on a fresh assignment`() {
+        val harness = Harness(boundary = false)
+        assertThrows(AssertionError::class.java) {
+            harness.apply(target = true) { throw AssertionError("Simulated process death") }
+        }
+        assertEquals("BOUNDARY_RETRY_REQUIRED", harness.apply(target = true).optString("reason"))
+        assertEquals(0, harness.device.writeCalls)
+        val retry = harness.apply(target = true, write = BoundaryWrite.CONFIRMED_RETRY)
+        assertEquals("waiting", retry.optString("status"))
+        assertEquals(1, harness.device.writeCalls)
+    }
+
+    @Test
     fun `unsupported ledger schema is rejected`() {
         val file = File(temporaryFolder.newFolder("unsupported-ledger"), "state.json")
         file.writeText("""{"schema":1,"revisions":{}}""")
@@ -237,8 +264,9 @@ class TemporaryPlayBoundaryTest {
             version: ConfigurationVersion = VERSION,
             boot: Int = 0,
             target: Boolean,
+            write: BoundaryWrite = BoundaryWrite.FIRST_ASSIGNMENT,
             checkpoint: () -> Boolean = { true },
-        ) = controller.apply(version, boot, target, MAP_PATH, BoundaryWrite.ALLOW, { true }, checkpoint)
+        ) = controller.apply(version, boot, target, MAP_PATH, write, { true }, checkpoint)
     }
 
     private class FakeStore : TemporaryPlayBoundaryStore {

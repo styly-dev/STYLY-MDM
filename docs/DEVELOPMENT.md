@@ -398,11 +398,12 @@ saved write record before continuing to report a pending headset restart.
 A previously handled change is verified without writing it again. If its
 value still differs, deploy a new revision to authorize another change.
 
-If the client stops before calling PICO, it can cancel the write reservation
-made by that attempt. After the cancellation is saved, **Retry** on that
-headset can apply the same revision after restart confirmation. The client
-checks LBE and the active map again. If the call may have started or the
-reservation state cannot be verified, recovery only checks the value.
+The client records a reservation before the restart checkpoint and records
+setter intent before calling PICO. If the process dies with only the reservation
+saved, **Retry** on that headset can make the first write for the same revision
+after restart confirmation. The client checks LBE, the active map and the switch
+again. A saved setter intent prevents a second write. Older ledger records that
+cannot distinguish a reservation from an already-matching value remain read-only.
 
 After a failed or interrupted attempt, the client can resume the map transfer
 automatically. Its first boundary change still requires operator confirmation

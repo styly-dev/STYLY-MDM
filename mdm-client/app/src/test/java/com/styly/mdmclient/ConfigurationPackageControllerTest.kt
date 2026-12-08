@@ -365,7 +365,7 @@ class ConfigurationPackageControllerTest {
     @Test
     fun `a process death before the boundary setter recovers a legacy waiting checkpoint on the same boot`() {
         val policy = mapPackagePayload().apply { getJSONObject("settings").put("temporaryPlayBoundary", true) }
-        for (loseReceipt in listOf(false, true)) {
+        for (receipt in listOf("reserved", "legacy", "missing")) {
             val ledger = File(temporary.newFolder(), "ledger")
             val device = BoundaryDevice()
             val packages = PackageHarness(boundary = TemporaryPlayBoundary(TemporaryPlayBoundaryFileStore(ledger) {}, device))
@@ -378,11 +378,26 @@ class ConfigurationPackageControllerTest {
             packages.encodedJournal = JSONArray(packages.encodedJournal).also {
                 it.getJSONObject(0).remove("boundary_receipt_required")
             }.toString()
-            if (loseReceipt) assertTrue(ledger.delete())
+            when (receipt) {
+                "missing" -> assertTrue(ledger.delete())
+                "legacy" -> {
+                    val oldLedger = JSONObject(ledger.readText()).put("schema", 2)
+                    val revisions = oldLedger.getJSONObject("revisions")
+                    revisions.getJSONObject(revisions.keys().next()).remove("reserved_before_write")
+                    ledger.writeText(oldLedger.toString())
+                }
+            }
             device.onMapCheck = {}
             val restored = packages.restart(bootCount = 133)
             restored.receiveAndRunWorkers(policy)
-            assertEquals(if (loseReceipt) "STORAGE_ERROR" else "WRITE_FAILED", restored.boundaryResult().optString("reason"))
+            val expectedReason = when (receipt) {
+                "reserved" -> "BOUNDARY_RETRY_REQUIRED"
+                "legacy" -> "WRITE_FAILED"
+                else -> "STORAGE_ERROR"
+            }
+            assertEquals(expectedReason, restored.boundaryResult().optString("reason"))
+            assertEquals(receipt == "reserved", restored.controller.screenSnapshot()?.reapplyMayRestart)
+            assertEquals(0, device.writes)
             assertEquals(ConfigurationApplyStatus.INCOMPLETE, restored.controller.screenSnapshot()?.applyStatus)
             assertTrue(checkNotNull(restored.controller.screenSnapshot()).canReapply)
             assertTrue(restored.scalarWrites.calls.isEmpty())
@@ -393,10 +408,44 @@ class ConfigurationPackageControllerTest {
             restored.receiveAndRunWorkers(JSONObject(policy.toString()).put("retry_id", RETRY_ID))
             assertEquals("BOUNDARY_MAP_REQUIRED", restored.boundaryResult().optString("reason"))
             restored.mapDownloadFailure = null
-            restored.receiveAndRunWorkers(JSONObject(policy.toString()).put("retry_id", REVISION_2))
-            assertEquals(if (loseReceipt) "STORAGE_ERROR" else "BOUNDARY_READBACK_MISMATCH", restored.boundaryResult().optString("reason"))
-            assertEquals(0, device.writes)
+            val retry = JSONObject(policy.toString()).put("retry_id", REVISION_2)
+            restored.receiveAndRunWorkers(retry)
+            restored.receiveAndRunWorkers(retry)
+            val retryReason = when (receipt) {
+                "reserved" -> "BOUNDARY_RESTART_PENDING"
+                "legacy" -> "BOUNDARY_READBACK_MISMATCH"
+                else -> "STORAGE_ERROR"
+            }
+            assertEquals(retryReason, restored.boundaryResult().optString("reason"))
+            assertEquals(if (receipt == "reserved") 1 else 0, device.writes)
         }
+    }
+
+    @Test
+    fun `a reboot with only a reservation waits for confirmed headset reapply`() {
+        val policy = mapPackagePayload().apply { getJSONObject("settings").put("temporaryPlayBoundary", true) }
+        val store = TemporaryPlayBoundaryFileStore(File(temporary.newFolder(), "ledger")) {}
+        val device = BoundaryDevice()
+        val packages = PackageHarness(boundary = TemporaryPlayBoundary(store, device))
+        device.onMapCheck = {
+            if (packages.attempt()?.waitingForBoundaryRestart == true) throw SimulatedProcessDeath()
+        }
+        assertThrows(SimulatedProcessDeath::class.java) { packages.receiveAndRunWorkers(policy) }
+        device.onMapCheck = {}
+
+        val rebooted = packages.restart()
+        rebooted.receiveAndRunWorkers(policy)
+        assertEquals("BOUNDARY_RETRY_REQUIRED", rebooted.boundaryResult().optString("reason"))
+        assertTrue(checkNotNull(rebooted.controller.screenSnapshot()).reapplyMayRestart)
+
+        val version = ConfigurationVersion(PACKAGE_ID, REVISION)
+        rebooted.controller.reapply(version) { assertTrue(it) }
+        rebooted.worker.runAll()
+        assertEquals(0, device.writes)
+        rebooted.controller.reapply(version, confirmBoundaryWrite = true) { assertTrue(it) }
+        rebooted.worker.runAll()
+        assertEquals("BOUNDARY_RESTART_PENDING", rebooted.boundaryResult().optString("reason"))
+        assertEquals(1, device.writes)
     }
 
     @Test

@@ -41,7 +41,7 @@ internal data class ConfigurationAttempt(
     val retryIds: Set<String> = emptySet(),
     val bootReapply: Boolean = false,
     val retryMapOnDelivery: Boolean = false,
-    val boundaryWrite: BoundaryWrite = BoundaryWrite.ALLOW,
+    val boundaryWrite: BoundaryWrite = BoundaryWrite.FIRST_ASSIGNMENT,
     // Only a live, superseded operation resumes automatically. A restored crash
     // still requires Retry. Preserve the original write mode across an SDK rebind.
     val resume: ConfigurationResume? = null,
@@ -91,7 +91,7 @@ internal data class ConfigurationAttempt(
                 retryIds = (0 until retryIds.length()).map(retryIds::getString).toSet(),
                 retryMapOnDelivery = json.optBoolean("retry_map_on_delivery"),
                 boundaryWrite = if (json.optBoolean("boundary_receipt_required")) BoundaryWrite.VERIFY_RECEIPT
-                    else BoundaryWrite.ALLOW,
+                    else BoundaryWrite.FIRST_ASSIGNMENT,
             )
         }
     }
@@ -463,7 +463,8 @@ internal class ConfigurationPackageController(
                 applyScalars != null &&
                     startAttempt(
                         policy, journal?.find(expected), null, applyScalars,
-                        overwriteScalars = true, forceMapRecovery = true, allowBoundaryWrite = confirmBoundaryWrite,
+                        overwriteScalars = true, forceMapRecovery = true,
+                        boundaryWrite = if (confirmBoundaryWrite) BoundaryWrite.CONFIRMED_RETRY else BoundaryWrite.REQUIRE_RETRY,
                     ) {
                         assignment?.token === selected.token
                     }
@@ -491,10 +492,11 @@ internal class ConfigurationPackageController(
         return try {
             val restored = dependencies.readJournal()?.let(ConfigurationJournal::restore) ?: ConfigurationJournal()
             val waiting = restored.latest?.takeIf { it.bootCount == boot && it.waitingForBoundaryRestart } ?: return restored
+            val recovered = dependencies.restorePendingBoundary(waiting.version, boot)
             restored.withAttempt(waiting.copy(
-                boundaryWrite = BoundaryWrite.VERIFY_RECEIPT,
-                results = JSONObject(waiting.results.toString())
-                    .put("temporaryPlayBoundary", dependencies.restorePendingBoundary(waiting.version, boot)),
+                boundaryWrite = if (recovered.optString("reason") == "BOUNDARY_RETRY_REQUIRED") BoundaryWrite.REQUIRE_RETRY
+                    else BoundaryWrite.VERIFY_RECEIPT,
+                results = JSONObject(waiting.results.toString()).put("temporaryPlayBoundary", recovered),
             ))
         } catch (_: JSONException) {
             journalCorrupt = true
@@ -652,7 +654,11 @@ internal class ConfigurationPackageController(
         retainedIpd: JSONObject? = null,
         forceMapRecovery: Boolean = false,
         retainWifiForMapResume: Boolean = false,
-        allowBoundaryWrite: Boolean = previous == null || retryId != null,
+        boundaryWrite: BoundaryWrite = when {
+            retryId != null -> BoundaryWrite.CONFIRMED_RETRY
+            previous == null -> BoundaryWrite.FIRST_ASSIGNMENT
+            else -> BoundaryWrite.REQUIRE_RETRY
+        },
         isCurrent: () -> Boolean,
     ): Boolean {
         val version = checkNotNull(policy.version)
@@ -694,11 +700,7 @@ internal class ConfigurationPackageController(
                 retainedIpd?.let { put("ipd", it) }
             },
             bootReapply = bootReapply,
-            boundaryWrite = when {
-                previous?.requiresBoundaryReceipt == true -> BoundaryWrite.VERIFY_RECEIPT
-                allowBoundaryWrite -> BoundaryWrite.ALLOW
-                else -> BoundaryWrite.REQUIRE_RETRY
-            },
+            boundaryWrite = if (previous?.requiresBoundaryReceipt == true) BoundaryWrite.VERIFY_RECEIPT else boundaryWrite,
         )
         try {
             if (!persist(attempt)) {
@@ -1051,7 +1053,7 @@ internal class ConfigurationPackageController(
                 settingsFailureOutcome(failure, "WRITE_FAILED")
             }
         }
-        // The boundary writer either never reserved this revision or durably removed its reservation before the SDK call.
+        // The boundary writer established that no SDK call has started for this revision.
         if (result.optString("reason") == "BOUNDARY_RETRY_REQUIRED") boundaryWrite = BoundaryWrite.REQUIRE_RETRY
         finish(attempt.copy(results = JSONObject(attempt.results.toString()).put(key, result), boundaryWrite = boundaryWrite),
             publishResult = policyCurrent())
