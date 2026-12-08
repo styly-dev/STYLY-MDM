@@ -6,6 +6,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
@@ -93,12 +95,15 @@ internal class LbeMapArtifactStore(
         .followRedirects(false)
         .followSslRedirects(false)
         .build(),
+    private val cacheState: File = File(directory, ".cache-state"),
+    private val syncStateDirectory: (File) -> Unit = {},
 ) {
     private data class TransferSession(
         val revision: ConfigurationVersion,
         val cancellation: ArtifactDownloadCancellation,
     )
 
+    private val activeRecord = File(cacheState, "active")
     private val transferLock = Any()
     private val activeTransfers = linkedSetOf<TransferSession>()
 
@@ -140,10 +145,15 @@ internal class LbeMapArtifactStore(
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Map cache directory is unavailable")
         val target = File(directory, descriptor.sha256 + ".zip")
         val partial = File(directory, descriptor.sha256 + ".part")
-        pruneForAcquisition(target, partial)
+        prune(descriptor.sha256)
         verifiedCachedFile(descriptor, transferIsCurrent)?.let { return LbeMapAcquisition(it, verifiedCacheHit = true) }
-        java.nio.file.Files.deleteIfExists(target.toPath())
-        if (partial.length() > descriptor.size) java.nio.file.Files.delete(partial.toPath())
+        val ownership = ownershipRecord(descriptor.sha256)
+        if (ownership.isFile) {
+            Files.deleteIfExists(target.toPath())
+        } else if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw IOException("Map cache path contains an unrecognized file")
+        }
+        if (partial.length() > descriptor.size) Files.delete(partial.toPath())
         var downloadUrl: String? = null
         var authorization: String? = null
         if (partial.length() < descriptor.size) {
@@ -173,6 +183,15 @@ internal class LbeMapArtifactStore(
                 retryDelay = cancellation::await,
                 cancellation = cancellation,
                 failurePolicy = ::mapDownloadFailurePolicy,
+                onValidationStart = {
+                    // Record ownership before the downloader promotes the completed partial.
+                    if (!ownership.isFile) {
+                        if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                            throw IOException("Map cache path is already occupied")
+                        }
+                        writeAtomicStateFile(ownership, "", syncStateDirectory)
+                    }
+                },
             ))
         } catch (failure: PushWorkerException) {
             if (failure.httpStatus == 401 || failure.httpStatus == 403) {
@@ -187,7 +206,7 @@ internal class LbeMapArtifactStore(
 
         checkCurrent()
         if (!hasZipEntries(target)) {
-            java.nio.file.Files.deleteIfExists(target.toPath())
+            Files.deleteIfExists(target.toPath())
             throw IOException("Downloaded map is not a valid ZIP archive")
         }
         checkCurrent()
@@ -208,19 +227,38 @@ internal class LbeMapArtifactStore(
         }
         if (!verified || !target.isFile) return null
         if (!isCurrent()) throw StaleConfigurationException()
-        target.setLastModified(System.currentTimeMillis())
         return target
     }
 
-    // The SDK owns the imported map. Bound staging even when an import fails or times out.
-    private fun pruneForAcquisition(target: File, partial: File) {
+    private fun ownershipRecord(sha256: String) = File(cacheState, "$sha256.owned")
+
+    // Called on the serial map worker only after PICO reports this exact ZIP active.
+    fun recordActiveMap(descriptor: LbeMapDescriptor) {
+        if (!activeRecord.exists() || activeRecord.readText() != descriptor.sha256) {
+            writeAtomicStateFile(activeRecord, descriptor.sha256, syncStateDirectory)
+        }
+        // Commit the new protection first. A restart can finish any interrupted cleanup.
+        prune(descriptor.sha256)
+    }
+
+    private fun prune(requested: String) {
+        val activeSha = if (activeRecord.exists()) activeRecord.readText() else null
+        if (activeSha != null && !SHA256.matches(activeSha)) throw IOException("Invalid active map record")
+        if (cacheState.exists()) {
+            val records = cacheState.listFiles() ?: throw IOException("Map cache state could not be listed")
+            for (record in records) {
+                if (!record.name.endsWith(".owned")) continue
+                val sha = record.name.removeSuffix(".owned")
+                if (!SHA256.matches(sha) || sha == requested || sha == activeSha) continue
+                Files.deleteIfExists(File(directory, "$sha.zip").toPath())
+                Files.delete(record.toPath())
+            }
+        }
         val files = directory.listFiles() ?: throw IOException("Map cache directory could not be listed")
-        val predecessor = files.asSequence()
-            .filter { it.isFile && it != target && ZIP_NAME.matches(it.name) }
-            .maxByOrNull(File::lastModified)
         for (file in files) {
-            if (!file.isFile || file == target || file == predecessor || file == partial) continue
-            if (PART_NAME.matches(file.name) || ZIP_NAME.matches(file.name)) java.nio.file.Files.delete(file.toPath())
+            if (file.name != "$requested.part" && PART_NAME.matches(file.name) && file.isFile) {
+                Files.delete(file.toPath())
+            }
         }
     }
 
@@ -246,7 +284,7 @@ internal class LbeMapArtifactStore(
     }
 
     companion object {
-        private val ZIP_NAME = Regex("[a-f0-9]{64}\\.zip")
+        private val SHA256 = Regex("[a-f0-9]{64}")
         private val PART_NAME = Regex("[a-f0-9]{64}\\.part")
     }
 }

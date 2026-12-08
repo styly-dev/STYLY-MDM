@@ -79,7 +79,7 @@ class LbeMapArtifactTest {
 
     @Test
     fun `401 and 403 wait for a new token and resume the retained partial`() {
-        val source = temporary.newFile("source.zip").also(::writeZip)
+        val source = temporary.newFile("source.zip").also { writeZip(it) }
         val bytes = source.readBytes()
         val descriptor = descriptorFor(source)
         val split = bytes.size / 2
@@ -164,7 +164,7 @@ class LbeMapArtifactTest {
     @Test
     fun `queued transfer retries and resumes the same prefix`() {
         val directory = temporary.newFolder("queued-map")
-        val source = temporary.newFile("queued-source.zip").also(::writeZip)
+        val source = temporary.newFile("queued-source.zip").also { writeZip(it) }
         val bytes = source.readBytes()
         val descriptor = descriptorFor(source)
         val split = bytes.size / 2
@@ -200,31 +200,33 @@ class LbeMapArtifactTest {
     @Test
     fun `acquisition reports whether it reused a verified cache`() {
         val directory = temporary.newFolder("cache-hit")
-        val source = temporary.newFile("cache-hit-source.zip").also(::writeZip)
+        val source = temporary.newFile("cache-hit-source.zip").also { writeZip(it) }
         val bytes = source.readBytes()
         val descriptor = descriptorFor(source)
-        val cached = File(directory, descriptor.sha256 + ".zip")
-        cached.writeBytes(bytes.copyOf().apply { this[0] = (this[0].toInt() xor 1).toByte() })
         var downloadCount = 0
         val store = storeWithServer(directory) { request ->
             downloadCount++
             response(request, 200, bytes)
         }
 
-        val downloaded = store.acquire(descriptor, transfer(descriptor), VERSION) { true }
+        val initial = store.acquire(descriptor, transfer(descriptor), VERSION) { true }
+        assertFalse(initial.verifiedCacheHit)
+        initial.file.writeBytes(bytes.copyOf().apply { this[0] = (this[0].toInt() xor 1).toByte() })
+
+        val repaired = store.acquire(descriptor, transfer(descriptor), VERSION) { true }
         val cachedAgain = store.acquire(descriptor, null, VERSION) { true }
 
-        assertFalse(downloaded.verifiedCacheHit)
-        assertTrue(downloaded.file.readBytes().contentEquals(bytes))
+        assertFalse(repaired.verifiedCacheHit)
+        assertTrue(repaired.file.readBytes().contentEquals(bytes))
         assertTrue(cachedAgain.verifiedCacheHit)
-        assertEquals(downloaded.file, cachedAgain.file)
-        assertEquals(1, downloadCount)
+        assertEquals(repaired.file, cachedAgain.file)
+        assertEquals(2, downloadCount)
     }
 
     @Test
     fun `newer assignment cancels only superseded map HTTP calls`() {
         val directory = temporary.newFolder("cancelled-map")
-        val source = temporary.newFile("cancelled-source.zip").also(::writeZip)
+        val source = temporary.newFile("cancelled-source.zip").also { writeZip(it) }
         val descriptor = descriptorFor(source)
         val requestStarted = CountDownLatch(1)
         val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -258,7 +260,7 @@ class LbeMapArtifactTest {
     @Test
     fun `network error with storage cleanup failure is terminal and clears partial once`() {
         val directory = temporary.newFolder("storage-cleanup-map")
-        val source = temporary.newFile("storage-cleanup-source.zip").also(::writeZip)
+        val source = temporary.newFile("storage-cleanup-source.zip").also { writeZip(it) }
         val descriptor = descriptorFor(source)
         val partial = File(directory, "${descriptor.sha256}.part").apply { writeBytes(byteArrayOf(1, 2, 3)) }
         var requestCount = 0
@@ -281,7 +283,7 @@ class LbeMapArtifactTest {
     @Test
     fun `range ignored restarts safely and invalid ranges never append bytes`() {
         val directory = temporary.newFolder("maps")
-        val source = temporary.newFile("source.zip").also(::writeZip)
+        val source = temporary.newFile("source.zip").also { writeZip(it) }
         val bytes = source.readBytes()
         val descriptor = descriptorFor(source)
         val partial = File(directory, "${descriptor.sha256}.part").apply { writeBytes(byteArrayOf(0, 0)) }
@@ -332,31 +334,54 @@ class LbeMapArtifactTest {
         LbeMapTransfer(validPath().replace(HASH, descriptor.sha256), token, ORIGIN, DEVICE_ID)
 
     @Test
-    fun `acquisition bounds the cache before import and preserves operator files`() {
+    fun `confirmed map survives unconfirmed downloads until replacement is confirmed`() {
         val directory = temporary.newFolder("maps")
-        val source = temporary.newFile("source.zip").also(::writeZip)
-        val descriptor = descriptorFor(source)
-        val current = source.copyTo(File(directory, "${descriptor.sha256}.zip"))
-        val predecessorHash = "b".repeat(64)
-        val predecessor = File(directory, "$predecessorHash.zip").apply {
-            writeText("previous")
-            setLastModified(System.currentTimeMillis() - 10_000L)
-        }
-        val stale = File(directory, "c".repeat(64) + ".zip").apply {
-            writeText("stale")
-            setLastModified(System.currentTimeMillis() - 20_000L)
-        }
-        val operatorFile = File(directory, "README.txt").apply { writeText("operator data") }
-        val store = LbeMapArtifactStore(directory)
+        val a = mapFixture("map-a", "active map A")
+        val b = mapFixture("map-b", "downloaded but unconfirmed map B")
+        val c = mapFixture("map-c", "replacement map C")
+        val operator = mapFixture("operator-map", "operator managed map")
 
-        val abandoned = File(directory, "${"d".repeat(64)}.part").apply { writeText("partial") }
-        store.acquire(descriptor, null, VERSION) { true }
-        assertFalse(abandoned.exists())
+        val aStore = storeWithServer(directory) { request -> response(request, 200, a.bytes) }
+        val aAcquisition = aStore.acquire(a.descriptor, transfer(a.descriptor), VERSION) { true }
+        val aFile = aAcquisition.file
+        assertFalse(aAcquisition.verifiedCacheHit)
+        LbeMapArtifactStore(directory).recordActiveMap(a.descriptor)
+        assertTrue(aFile.exists())
 
-        assertTrue(current.exists())
-        assertTrue(predecessor.exists())
-        assertFalse(stale.exists())
-        assertTrue(operatorFile.exists())
+        val bStore = storeWithServer(directory) { request -> response(request, 200, b.bytes) }
+        val bAcquisition = bStore.acquire(b.descriptor, transfer(b.descriptor), VERSION) { true }
+        val bFile = bAcquisition.file
+        assertFalse(bAcquisition.verifiedCacheHit)
+        assertFalse(File(directory, "${b.descriptor.sha256}.part").exists())
+        assertTrue(aFile.exists())
+        assertTrue(bFile.exists())
+        // B is intentionally not recorded active: acquisition alone does not confirm application.
+
+        val oldPartial = File(directory, "${"d".repeat(64)}.part").apply { writeText("stale partial") }
+        val operatorNamedZip = File(directory, "manual-map.zip").apply { writeBytes(operator.bytes) }
+        val operatorHashZip = File(directory, "${operator.descriptor.sha256}.zip").apply { writeBytes(operator.bytes) }
+        val cStore = storeWithServer(directory) { request ->
+            assertTrue("A must remain protected while C is being downloaded", aFile.exists())
+            assertFalse(bFile.exists())
+            assertFalse(oldPartial.exists())
+            assertTrue(operatorNamedZip.exists())
+            assertTrue(operatorHashZip.exists())
+            response(request, 200, c.bytes)
+        }
+
+        val cAcquisition = cStore.acquire(c.descriptor, transfer(c.descriptor), VERSION) { true }
+        val cFile = cAcquisition.file
+
+        assertTrue("A must remain protected until C is confirmed", aFile.exists())
+        assertFalse(cAcquisition.verifiedCacheHit)
+        assertTrue(cFile.exists())
+
+        LbeMapArtifactStore(directory).recordActiveMap(c.descriptor)
+
+        assertFalse(aFile.exists())
+        assertTrue(cFile.exists())
+        assertTrue(operatorNamedZip.exists())
+        assertTrue(operatorHashZip.exists())
     }
 
     private fun descriptorFor(file: File): LbeMapDescriptor {
@@ -365,12 +390,19 @@ class LbeMapArtifactTest {
         return LbeMapDescriptor(hash, "map.zip", file.length())
     }
 
-    private fun writeZip(file: File) {
+    private fun writeZip(file: File, contents: ByteArray = byteArrayOf(1, 2, 3, 4)) {
         ZipOutputStream(file.outputStream()).use { zip ->
             zip.putNextEntry(ZipEntry("0.map"))
-            zip.write(byteArrayOf(1, 2, 3, 4))
+            zip.write(contents)
             zip.closeEntry()
         }
+    }
+
+    private data class MapFixture(val descriptor: LbeMapDescriptor, val bytes: ByteArray)
+
+    private fun mapFixture(name: String, contents: String): MapFixture {
+        val file = temporary.newFile("$name.zip").also { writeZip(it, contents.toByteArray()) }
+        return MapFixture(descriptorFor(file), file.readBytes())
     }
 
     private fun descriptorJson() = JSONObject()

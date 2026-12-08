@@ -223,6 +223,7 @@ internal data class ConfigurationPackageDependencies(
     val acquireLbeMap: (LbeMapDescriptor, LbeMapTransfer?, ConfigurationVersion, () -> Boolean) -> LbeMapAcquisition =
         { _, _, _, _ -> throw IOException("Map download is unavailable") },
     val importLbeMap: (String) -> LbeMapImportResult = { LbeMapImportResult.FAILED },
+    val onLbeMapActiveVerified: (LbeMapDescriptor) -> Unit = {},
     val activeLbeMap: (String) -> ActiveLbeMap = { ActiveLbeMap.UNKNOWN },
     val enableLbeSafetyZone: (() -> Boolean) -> JSONObject = {
         settingOutcome("unsupported", reason = "UNSUPPORTED")
@@ -939,12 +940,22 @@ internal class ConfigurationPackageController(
             }
             return state
         }
-        fun verified(file: File, safetyZone: JSONObject) = LbeOutcome(
-            settingOutcome("applied", descriptor.toJson(), "MAP_ACTIVE_VERIFIED"),
-            settingOutcome("applied", true),
-            file.absolutePath,
-            safetyZone,
-        )
+        fun verified(file: File, safetyZone: JSONObject): LbeOutcome {
+            checkCurrent()
+            try {
+                dependencies.onLbeMapActiveVerified(descriptor)
+            } catch (failure: Exception) {
+                dependencies.logJournalError("Could not record the active map: ${failure.message}")
+                return LbeOutcome(
+                    settingOutcome("failed", descriptor.toJson(), "STORAGE_ERROR"),
+                    settingOutcome("applied", true), safetyZone = safetyZone,
+                )
+            }
+            return LbeOutcome(
+                settingOutcome("applied", descriptor.toJson(), "MAP_ACTIVE_VERIFIED"),
+                settingOutcome("applied", true), file.absolutePath, safetyZone,
+            )
+        }
         fun blockedBySafetyZone(safetyZone: JSONObject) = LbeOutcome(
             settingOutcome("failed", descriptor.toJson(), "LBE_SAFETY_ZONE_REQUIRED"),
             settingOutcome("failed", reason = "LBE_SAFETY_ZONE_REQUIRED"),
@@ -1253,7 +1264,10 @@ private fun productionDependencies(context: Context): ConfigurationPackageDepend
         File(context.noBackupFilesDir, "configuration-packages.json"),
         syncDirectory = ::syncDirectory,
     )
-    val lbeMapStore = LbeMapArtifactStore()
+    val lbeMapStore = LbeMapArtifactStore(
+        cacheState = File(context.noBackupFilesDir, "lbe-map-cache"),
+        syncStateDirectory = ::syncDirectory,
+    )
     val boundary = TemporaryPlayBoundary(context)
     val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
     val appliedNotice = PicoPackageAppliedNotice(context.applicationContext)
@@ -1283,6 +1297,7 @@ private fun productionDependencies(context: Context): ConfigurationPackageDepend
         acquireLbeMap = { descriptor, transfer, version, isCurrent ->
             lbeMapStore.acquire(descriptor, transfer, version, isCurrent)
         },
+        onLbeMapActiveVerified = lbeMapStore::recordActiveMap,
         importLbeMap = { path ->
             (ToBServiceHelper.getInstance().serviceBinder as? IToBServiceProxy)
                 ?.let { PicoDeviceSettings(context, it).importLbeMap(path) } ?: LbeMapImportResult.FAILED

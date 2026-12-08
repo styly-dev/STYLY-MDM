@@ -984,6 +984,42 @@ class ConfigurationPackageControllerTest {
     }
 
     @Test
+    fun `only an active map readback switches the protected descriptor`() {
+        val packages = PackageHarness()
+        val descriptorA = LbeMapDescriptor("a".repeat(64), "map-a.zip", 100L)
+        val descriptorB = LbeMapDescriptor("b".repeat(64), "map-b.zip", 100L)
+        val descriptorC = LbeMapDescriptor("c".repeat(64), "map-c.zip", 100L)
+        val revisionC = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+
+        fun policy(revision: String, descriptor: LbeMapDescriptor) = mapPackagePayload()
+            .put("revision", revision)
+            .put("settings", JSONObject()
+                .put("brightness", 60)
+                .put("securityZone", true)
+                .put("lbeMode", true)
+                .put("lbeMap", descriptor.toJson()))
+            .put("lbe_map_download", "/api/lbe-maps/${descriptor.sha256}/download?device_id=$DEVICE_ID&revision=$revision")
+
+        packages.receiveAndRunWorkers(policy(REVISION, descriptorA))
+        assertEquals("MAP_ACTIVE_VERIFIED", packages.attempt()?.results?.getJSONObject("lbeMap")?.getString("reason"))
+        assertEquals(listOf(descriptorA), packages.verifiedLbeMapDescriptors)
+
+        packages.importChangesActiveMap = false
+        packages.mapImportResult = LbeMapImportResult.ACCEPTED
+        packages.receiveAndRunWorkers(policy(REVISION_2, descriptorB))
+        val mismatch = checkNotNull(packages.attempt()).results
+        assertEquals("MAP_ACTIVE_MISMATCH", mismatch.getJSONObject("lbeMap").getString("reason"))
+        assertEquals(2, packages.mapImportCount)
+        assertEquals(listOf(descriptorA), packages.verifiedLbeMapDescriptors)
+
+        packages.importChangesActiveMap = true
+        packages.receiveAndRunWorkers(policy(revisionC, descriptorC))
+        assertEquals("MAP_ACTIVE_VERIFIED", packages.attempt()?.results?.getJSONObject("lbeMap")?.getString("reason"))
+        assertEquals(3, packages.mapImportCount)
+        assertEquals(listOf(descriptorA, descriptorC), packages.verifiedLbeMapDescriptors)
+    }
+
+    @Test
     fun `superseding a map during the identity query cannot start an old import`() {
         val packages = PackageHarness()
         packages.receiveAndRunWorkers(mapPackagePayload())
@@ -2977,6 +3013,7 @@ class ConfigurationPackageControllerTest {
         var cachedMapPath: String? = null
         var activeMapPath: String? = null
         var importChangesActiveMap = true
+        val verifiedLbeMapDescriptors = mutableListOf<LbeMapDescriptor>()
         var safetyZoneEnabled = false
         var turnSafetyZoneOffOnImport = false
         var safetySetup: ((() -> Boolean) -> JSONObject)? = null
@@ -3081,6 +3118,7 @@ class ConfigurationPackageControllerTest {
                     if (turnSafetyZoneOffOnImport) safetyZoneEnabled = false
                     mapImportResult
                 },
+                onLbeMapActiveVerified = { verifiedLbeMapDescriptors += it },
                 activeLbeMap = { path ->
                     lbeEvents += "active-map"
                     inspectActiveLbeMap({ scalarWrites.currentValues["lbeMode"] == true }) {
