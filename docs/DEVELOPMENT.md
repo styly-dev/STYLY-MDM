@@ -551,7 +551,11 @@ allowed Host even when the client omits Origin. A supplied Origin must also
 match the request. Browser connections to `/ws/device` receive both checks.
 Native headset connections without Origin and device downloads can use the
 headset's configured server name. See the [server configuration](../mdm-server/README.md#configuration)
-for additional admin DNS names.
+for additional admin DNS names. A rejected Host returns 403 with
+`Invalid request Host`, and the server logs one warning per host, up to 32
+hosts per run. Browsers hide the WebSocket handshake status, so when
+`/ws/admin` closes before opening, the console requests `/api/packages` and
+shows a message naming `MDM_ADMIN_HOSTS` if that request is rejected for its Host.
 
 | Surface | Contract |
 |---|---|

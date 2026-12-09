@@ -1,5 +1,6 @@
 """Management requests validate the destination Host independently of Origin."""
 
+import logging
 from unittest.mock import Mock
 
 import aiohttp
@@ -55,6 +56,39 @@ async def test_admin_routes_reject_unlisted_hosts(admin_client, host, include_or
     with pytest.raises(aiohttp.WSServerHandshakeError) as rejected:
         await client.ws_connect("/ws/admin", headers=headers)
     assert rejected.value.status == 403
+
+
+def _host_rejections(caplog):
+    return [record.getMessage() for record in caplog.records if "MDM_ADMIN_HOSTS" in record.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_rejected_host_is_logged_once_with_the_setting_name(admin_client, caplog):
+    client, package_path = admin_client
+    caplog.set_level(logging.WARNING, logger="stylymdm")
+    headers = {"Host": "mdm-pc.local:7070"}
+    for _ in range(2):
+        async with client.get(package_path, headers=headers) as response:
+            assert response.status == 403
+            assert await response.json() == {"error": "Invalid request Host"}
+    with pytest.raises(aiohttp.WSServerHandshakeError):
+        await client.ws_connect("/ws/admin", headers=headers)
+
+    messages = _host_rejections(caplog)
+    assert len(messages) == 1
+    assert "'mdm-pc.local:7070'" in messages[0]
+
+
+@pytest.mark.asyncio
+async def test_rejected_host_logging_is_bounded(admin_client, caplog, monkeypatch):
+    client, package_path = admin_client
+    caplog.set_level(logging.WARNING, logger="stylymdm")
+    monkeypatch.setattr(server, "_MAX_LOGGED_REJECTED_HOSTS", 2)
+    for index in range(4):
+        async with client.get(package_path, headers={"Host": f"unlisted-{index}.example.test"}) as response:
+            assert response.status == 403
+
+    assert len(_host_rejections(caplog)) == 2
 
 
 @pytest.mark.asyncio

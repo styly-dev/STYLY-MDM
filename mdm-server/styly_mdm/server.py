@@ -1597,6 +1597,9 @@ _configuration_deliveries: dict[web.WebSocketResponse, _ConfigurationDelivery] =
 
 
 _ADMIN_HOSTS = web.AppKey("admin_hosts", frozenset)
+_LOGGED_REJECTED_HOSTS = web.AppKey("logged_rejected_hosts", set)
+# Bound the hosts remembered for logging, since clients choose the Host header.
+_MAX_LOGGED_REJECTED_HOSTS = 32
 _HOST_AUTHORITY = re.compile(r"(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::([0-9]{1,5}))?")
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
@@ -1642,12 +1645,23 @@ def _admin_host_allowed(request: web.Request) -> bool:
     return isinstance(local, tuple) and bool(local) and local[0] == str(address)
 
 
+def _log_rejected_admin_host(request: web.Request) -> None:
+    host = request.headers.get("Host", "")[:255]
+    logged = request.app[_LOGGED_REJECTED_HOSTS]
+    if host in logged or len(logged) >= _MAX_LOGGED_REJECTED_HOSTS:
+        return
+    logged.add(host)
+    log.warning("Rejected a management request for Host %r. To open the admin console at this address, "
+                "add its host name to MDM_ADMIN_HOSTS and restart the server.", host)
+
+
 @web.middleware
 async def _guard_management_request(request: web.Request, handler) -> web.StreamResponse:
     admin_api = request.path.startswith("/api/") and request.match_info.route.name != "device_lbe_download"
     browser_device_socket = request.path == "/ws/device" and "Origin" in request.headers
     if admin_api or request.path == "/ws/admin" or browser_device_socket:
         if not _admin_host_allowed(request):
+            _log_rejected_admin_host(request)
             return web.json_response({"error": "Invalid request Host"}, status=403)
         origins = request.headers.getall("Origin", ())
         if origins and origins != [f"{request.scheme}://{request.host}"]:
@@ -4330,6 +4344,7 @@ def create_app() -> web.Application:
         client_max_size=max(MAX_APK_SIZE, MAX_BUNDLE_SIZE) + 10 * 1024 * 1024)
 
     app[_ADMIN_HOSTS] = _configured_admin_hosts()
+    app[_LOGGED_REJECTED_HOSTS] = set()
     app[_CONFIGURATION_PUBLICATIONS] = set()
     app.cleanup_ctx.append(_map_staging_cleanup)
     app.on_cleanup.append(_stop_configuration_publications)

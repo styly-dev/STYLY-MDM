@@ -98,11 +98,52 @@ function receiveGroupList(context, groups, source = 'ws') {
 }
 
 function disconnectConsole(context) {
-  Object.assign(context, { ws: null, WebSocket: class {}, location: { protocol: 'http:', host: 'localhost' } });
+  Object.assign(context, {
+    ws: null, WebSocket: class {}, location: { protocol: 'http:', host: 'localhost' }, checkAdminHost() {},
+  });
   vm.runInContext(functionSource('connect'), context);
   context.connect();
   context.ws.onclose();
 }
+
+class FakeSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSED = 3;
+  readyState = FakeSocket.CONNECTING;
+  open() { this.readyState = FakeSocket.OPEN; this.onopen(); }
+  close() { this.readyState = FakeSocket.CLOSED; this.onclose(); }
+}
+
+function makeConnectionContext(probeResponse) {
+  const warning = { hidden: true, textContent: '' };
+  const requests = [];
+  const context = vm.createContext({
+    ws: null,
+    WebSocket: FakeSocket,
+    location: { protocol: 'http:', host: 'mdm-pc.local:8000', hostname: 'mdm-pc.local' },
+    document: { getElementById(id) { assert.equal(id, 'adminHostWarning'); return warning; } },
+    fetch(url) { requests.push(url); return Promise.resolve(probeResponse); },
+    membershipSnapshotReady: false,
+    pendingGroupCreates: new Set(),
+    pendingSelection: null,
+    membershipSave: null,
+    reconnectTimer: null,
+    clearTimeout() {},
+    setConnStatus() {},
+    scheduleReconnect() {},
+    addLog() {},
+  });
+  vm.runInContext(functionSource('connect'), context);
+  vm.runInContext(functionSource('checkAdminHost'), context);
+  return { context, warning, requests };
+}
+
+function probeResponse(status, body) {
+  return { status, json: () => Promise.resolve(body) };
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function makeManageDetailContext() {
   let context;
@@ -475,6 +516,60 @@ test('a missing group in the confirming snapshot cancels the selection intent', 
 
   receiveGroupList(context, { Studio: ['online'], 'New group': [] });
   assert.equal(context.manageSelectedGroup, 'Studio');
+});
+
+test('a console socket rejected for its Host names MDM_ADMIN_HOSTS until it connects', async () => {
+  const { context, warning, requests } = makeConnectionContext(probeResponse(403, { error: 'Invalid request Host' }));
+  context.connect();
+  context.ws.close();
+  await settle();
+
+  assert.deepEqual(requests, ['/api/packages']);
+  assert.equal(warning.hidden, false);
+  assert.match(warning.textContent, /"mdm-pc\.local"/);
+  assert.match(warning.textContent, /MDM_ADMIN_HOSTS/);
+
+  context.connect();
+  context.ws.close();
+  await settle();
+  assert.equal(requests.length, 1, 'a shown warning needs no further probes');
+
+  context.connect();
+  context.ws.open();
+  assert.equal(warning.hidden, true);
+});
+
+test('a Host probe that answers after a newer connection attempt is ignored', async () => {
+  let answer;
+  const { context, warning } = makeConnectionContext(new Promise(resolve => { answer = resolve; }));
+  context.connect();
+  context.ws.close();
+  context.connect();
+  context.ws.open();
+
+  answer(probeResponse(403, { error: 'Invalid request Host' }));
+  await settle();
+  assert.equal(warning.hidden, true);
+});
+
+test('an ordinary disconnect keeps the Host warning hidden', async () => {
+  for (const response of [
+    probeResponse(200, { packages: [] }),
+    probeResponse(403, { error: 'Invalid request origin' }),
+  ]) {
+    const { context, warning } = makeConnectionContext(response);
+    context.connect();
+    context.ws.close();
+    await settle();
+    assert.equal(warning.hidden, true);
+  }
+
+  const { context, requests } = makeConnectionContext(probeResponse(403, { error: 'Invalid request Host' }));
+  context.connect();
+  context.ws.open();
+  context.ws.close();
+  await settle();
+  assert.deepEqual(requests, [], 'a socket that opened was not rejected by the Host check');
 });
 
 test('disconnect finishes the in-flight save and preserves a deferred manual choice', () => {

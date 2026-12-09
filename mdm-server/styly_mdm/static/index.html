@@ -523,7 +523,7 @@
     .settings-deploy-hint { color: var(--text-secondary); font-size: 12px; }
     .settings-actions + .settings-deploy-hint, .settings-assignment + .settings-deploy-hint { margin-top: 6px; text-align: right; }
     .settings-error { color: var(--danger); font-size: 12px; margin-bottom: 8px; }
-    .registry-warning { margin: 10px 16px 0; color: var(--danger); border-color: var(--danger); }
+    .registry-warning, .admin-host-warning { margin: 10px 16px 0; color: var(--danger); border-color: var(--danger); }
     .group-configuration-note { margin: 8px 12px; color: var(--warning); }
     .package-catalog-notice { margin: 18px 20px; max-width: 980px; padding: 14px 16px; }
     .package-catalog-notice strong { color: var(--warning); font-size: 13px; }
@@ -598,6 +598,7 @@
 <body>
   <div class="shell">
     <div class="push-note registry-warning" id="registryWarning" role="alert" hidden>The server could not read its device registry, so changes to devices and groups are not saved. The file is kept unchanged. Fix or restore the registry, then restart the server.</div>
+    <div class="push-note admin-host-warning" id="adminHostWarning" role="alert" hidden></div>
     <!-- ===================== CONSOLE VIEW ===================== -->
     <div id="consoleView" class="card">
       <div class="topbar">
@@ -1264,9 +1265,12 @@
         membershipSnapshotReady = false;
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
         const socket = new WebSocket(proto + '//' + location.host + '/ws/admin');
+        let opened = false;
         ws = socket;
         socket.onopen = function () {
           if (ws !== socket) return;
+          opened = true;
+          document.getElementById('adminHostWarning').hidden = true;
           setConnStatus('connected'); addLog('Connected to server', 'info'); if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
         };
         socket.onclose = function () {
@@ -1279,13 +1283,31 @@
             showMembershipFeedback(membershipSave.name, 'Connection lost. Review the current group before saving again.', 'error');
             if (applyPendingManageGroupSelection()) render();
           }
-          setConnStatus('reconnecting'); addLog('Disconnected from server', 'fail'); scheduleReconnect();
+          setConnStatus('reconnecting'); addLog('Disconnected from server', 'fail');
+          // Browsers hide the handshake status, so ask the API why the socket never opened.
+          if (!opened) checkAdminHost(socket);
+          scheduleReconnect();
         };
         socket.onerror = function () { };
         socket.onmessage = function (e) {
           if (ws !== socket) return;
           try { handleMessage(JSON.parse(e.data)); } catch (err) { addLog('Failed to parse message: ' + err.message, 'fail'); }
         };
+      }
+      function checkAdminHost(socket) {
+        const warning = document.getElementById('adminHostWarning');
+        if (!warning.hidden) return;
+        fetch('/api/packages', { cache: 'no-store' })
+          .then(function (response) { return response.status === 403 ? response.json() : null; })
+          .then(function (body) {
+            // Ignore a reply that arrives after a newer connection attempt has started.
+            if (ws !== socket || !body || body.error !== 'Invalid request Host' || !warning.hidden) return;
+            warning.textContent = 'The server does not accept "' + location.hostname + '" as an admin console address. ' +
+              'Add it to MDM_ADMIN_HOSTS, restart the server, then reload this page.';
+            warning.hidden = false;
+            addLog('Console address not allowed by the server (MDM_ADMIN_HOSTS)', 'fail');
+          })
+          .catch(function () { });
       }
       function scheduleReconnect() {
         if (reconnectTimer) return;

@@ -91,6 +91,8 @@ The admin console accepts `localhost`, loopback addresses and the server's LAN
 IP addresses by default. To use a local DNS name, set `MDM_ADMIN_HOSTS` when
 starting the server, for example `MDM_ADMIN_HOSTS=mdm.local,mdm.office.example uvx styly-mdm`.
 Use exact hostnames without a scheme or port. Headsets can keep their existing server URLs.
+If the console is opened at an address that is not allowed, it shows a message
+naming `MDM_ADMIN_HOSTS`, and the server logs a warning for that host.
 
 The **data directory** holds everything the server persists: uploaded APKs (`apks/`), Push metadata (`push_jobs.sqlite3`), artifact bytes (`push-artifacts/`), upload work (`push-work/`), and the device registry (`device_registry.json`). It defaults to the directory the server is started from, so `uvx styly-mdm` in a fresh directory comes up with no devices or groups. Pass `--data-dir` to pin it somewhere stable.
 
