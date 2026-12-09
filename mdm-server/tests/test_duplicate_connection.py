@@ -199,6 +199,99 @@ def test_e2e_stale_connection_teardown_keeps_the_live_device_online(tmp_path):
     asyncio.run(body())
 
 
+@pytest.mark.parametrize("registration_kind", ["canonical", "provisional", "legacy"])
+def test_e2e_delayed_registration_cannot_replace_a_newer_connection(
+    tmp_path, registration_kind
+):
+    """An older accepted socket cannot claim a device after its newer socket."""
+    async def body():
+        server._apply_data_dir(str(tmp_path))
+        ts = TestServer(server.create_app())
+        await ts.start_server()
+        base = f"http://{ts.host}:{ts.port}"
+        device_id = "64b19041-0b8c-4ef4-82fd-000000000000"
+        stale = None
+        newer = None
+        newest = None
+        admin = None
+        try:
+            async with aiohttp.ClientSession() as session:
+                # Accept the older socket before it claims a canonical identity.
+                stale = await session.ws_connect(base + "/ws/device")
+                if registration_kind == "provisional":
+                    await stale.send_json({
+                        "type": "REGISTER",
+                        "identity_scheme": server.IDENTITY_SCHEME,
+                        "device_id": None,
+                        "identity": {
+                            "state": "provisional",
+                            "status": "resolving",
+                            "diagnostic": "",
+                            "mint_attempted": False,
+                        },
+                    })
+                    assert await _recv_type(stale, "REGISTERED_PROVISIONAL") is not None
+
+                newer = await _register(session, base, device_id, version_code=8)
+                runtime = ts.app["push_runtime"]
+                newer_session = runtime.sessions[device_id]
+                newer_owner = server.devices[device_id]["ws"]
+                assert newer_session.ws is newer_owner
+
+                # The delayed first canonical REGISTER, including promotion from
+                # provisional identity, and a legacy REGISTER, must be rejected.
+                received = []
+                delayed_registration = {
+                    "type": "REGISTER",
+                    "identity_scheme": server.IDENTITY_SCHEME,
+                    "device_id": device_id,
+                    "model": "M",
+                    "ip": "1.1.1.2",
+                    "version_code": 7,
+                    "version_name": "t",
+                }
+                if registration_kind == "legacy":
+                    delayed_registration.pop("identity_scheme")
+                await stale.send_json(delayed_registration)
+                assert await _recv_type(
+                    stale, "REGISTERED", timeout=2, seen=received,
+                ) is None
+                assert received == []
+                assert stale.close_code == server.WSCloseCode.GOING_AWAY
+
+                assert server.devices[device_id]["ws"] is newer_owner
+                assert runtime.sessions[device_id] is newer_session
+
+                admin = await session.ws_connect(base + "/ws/admin")
+                await admin.send_json({
+                    "type": "REBOOT_DEVICE", "target_devices": [device_id],
+                })
+                assert await _recv_type(newer, "EXECUTE_REBOOT") is not None
+
+                # A later legitimate connection can still become the owner.
+                newest = await _register(session, base, device_id, version_code=9)
+                newest_owner = server.devices[device_id]["ws"]
+                assert newest_owner is not newer_owner
+                assert runtime.sessions[device_id].ws is newest_owner
+                assert not newer.closed
+
+                await newer.close()
+                await newest.close()
+                await admin.close()
+        finally:
+            if stale is not None and not stale.closed:
+                await stale.close()
+            if newer is not None and not newer.closed:
+                await newer.close()
+            if newest is not None and not newest.closed:
+                await newest.close()
+            if admin is not None and not admin.closed:
+                await admin.close()
+            await ts.close()
+
+    asyncio.run(body())
+
+
 def test_e2e_battery_update_on_a_superseded_socket_is_ignored(tmp_path):
     """Late telemetry must not raise KeyError and kill the surviving handler."""
     async def body():
