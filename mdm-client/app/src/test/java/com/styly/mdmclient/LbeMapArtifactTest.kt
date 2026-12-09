@@ -319,10 +319,11 @@ class LbeMapArtifactTest {
 
     private fun storeWithServer(
         directory: File,
+        syncStateDirectory: (File) -> Unit = {},
         respond: (Request) -> Response,
     ): LbeMapArtifactStore {
         val client = OkHttpClient.Builder().addInterceptor { respond(it.request()) }.build()
-        return LbeMapArtifactStore(directory, client)
+        return LbeMapArtifactStore(directory, client, syncStateDirectory = syncStateDirectory)
     }
 
     private fun response(request: Request, code: Int, bytes: ByteArray): Response =
@@ -348,6 +349,63 @@ class LbeMapArtifactTest {
         restarted.acquire(b.descriptor, transfer(b.descriptor), VERSION) { true }
         assertTrue(manual.isFile)
         assertTrue(a.bytes.contentEquals(manual.readBytes()))
+    }
+
+    @Test
+    fun `a verified ZIP superseded before acquisition returns is reclaimed by the next prune`() {
+        val directory = temporary.newFolder("maps")
+        val a = mapFixture("a", "superseded map")
+        val b = mapFixture("b", "next map")
+        val aZip = File(directory, "${a.descriptor.sha256}.zip")
+        // A newer revision arrives right after the verified ZIP is promoted into place.
+        assertThrows(StaleConfigurationException::class.java) {
+            storeWithServer(directory) { request -> response(request, 200, a.bytes) }
+                .acquire(a.descriptor, transfer(a.descriptor), VERSION) { !aZip.exists() }
+        }
+        assertTrue(aZip.isFile)
+
+        storeWithServer(directory) { request -> response(request, 200, b.bytes) }
+            .acquire(b.descriptor, transfer(b.descriptor), VERSION) { true }
+        assertFalse(aZip.exists())
+    }
+
+    @Test
+    fun `a verified ZIP is removed when its ownership record cannot be saved`() {
+        val directory = temporary.newFolder("maps")
+        val a = mapFixture("a", "unrecorded map")
+        val b = mapFixture("b", "next map")
+        val aZip = File(directory, "${a.descriptor.sha256}.zip")
+        // A non-empty directory at the record path makes the atomic record write fail.
+        val blockedRecord = File(directory, ".cache-state/${a.descriptor.sha256}.owned").apply { mkdirs() }
+        File(blockedRecord, "blocker").writeText("")
+        assertThrows(IOException::class.java) {
+            storeWithServer(directory) { request -> response(request, 200, a.bytes) }
+                .acquire(a.descriptor, transfer(a.descriptor), VERSION) { true }
+        }
+        assertFalse(aZip.exists())
+
+        assertTrue(blockedRecord.deleteRecursively())
+        storeWithServer(directory) { request -> response(request, 200, b.bytes) }
+            .acquire(b.descriptor, transfer(b.descriptor), VERSION) { true }
+        assertFalse(aZip.exists())
+    }
+
+    @Test
+    fun `a verified ZIP stays reclaimable when only the record directory sync fails`() {
+        val directory = temporary.newFolder("maps")
+        val a = mapFixture("a", "recorded map")
+        val b = mapFixture("b", "next map")
+        val aZip = File(directory, "${a.descriptor.sha256}.zip")
+        assertThrows(IOException::class.java) {
+            storeWithServer(directory, syncStateDirectory = { throw IOException("sync failed") }) { request ->
+                response(request, 200, a.bytes)
+            }.acquire(a.descriptor, transfer(a.descriptor), VERSION) { true }
+        }
+        assertTrue(aZip.isFile)
+
+        storeWithServer(directory) { request -> response(request, 200, b.bytes) }
+            .acquire(b.descriptor, transfer(b.descriptor), VERSION) { true }
+        assertFalse(aZip.exists())
     }
 
     @Test

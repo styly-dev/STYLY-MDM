@@ -198,12 +198,24 @@ internal class LbeMapArtifactStore(
             throw IOException(failure.message ?: "Map transfer failed", failure)
         }
 
-        checkCurrent()
         if (!hasZipEntries(target)) {
             Files.deleteIfExists(target.toPath())
+            checkCurrent()
             throw IOException("Downloaded map is not a valid ZIP archive")
         }
-        writeAtomicStateFile(ownershipRecord(descriptor.sha256), VERIFIED_ZIP, syncStateDirectory)
+        // Record ownership before the stale check, so pruning can reclaim a superseded ZIP.
+        try {
+            writeAtomicStateFile(ownershipRecord(descriptor.sha256), VERIFIED_ZIP, syncStateDirectory)
+        } catch (failure: Exception) {
+            // Pruning never reclaims a ZIP without an ownership record. Keep the ZIP if the
+            // record was placed and only the directory sync failed.
+            try {
+                if (!ownershipRecord(descriptor.sha256).isFile) Files.deleteIfExists(target.toPath())
+            } catch (cleanup: IOException) {
+                failure.addSuppressed(cleanup)
+            }
+            throw failure
+        }
         checkCurrent()
         return LbeMapAcquisition(target, verifiedCacheHit = false)
     }
