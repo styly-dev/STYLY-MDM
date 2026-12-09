@@ -366,9 +366,13 @@ MDM keeps the ZIP of the last map confirmed active by PICO while downloading
 or importing its replacement. The active digest survives a client restart.
 Once PICO confirms a different ZIP is active, MDM records its digest and
 removes the old MDM-owned ZIP. Starting another download also removes abandoned
-partials and superseded MDM downloads that PICO has not confirmed active.
-MDM records ownership after installing and validating the ZIP. Cleanup keeps
-operator ZIPs and ZIPs with only an older, pre-validation ownership record.
+partials, staged ZIPs and superseded MDM downloads that PICO has not confirmed active.
+MDM validates a download as `<sha256>.staged`, records ownership, and only then
+renames it to `<sha256>.zip`. An interrupted install therefore never leaves an
+MDM ZIP without an ownership record. The next acquisition of the same map
+verifies the staged ZIP again and installs it without a download. Cleanup keeps
+operator ZIPs, including one placed beside a staged ZIP, and ZIPs with only an
+older, pre-validation ownership record.
 
 When the package also manages the temporary play boundary, importing the
 active map can reset that boundary. The client imports only when LBE is off

@@ -370,11 +370,12 @@ class LbeMapArtifactTest {
     }
 
     @Test
-    fun `a verified ZIP is removed when its ownership record cannot be saved`() {
+    fun `a map whose ownership record cannot be saved stays staged until pruned`() {
         val directory = temporary.newFolder("maps")
         val a = mapFixture("a", "unrecorded map")
         val b = mapFixture("b", "next map")
         val aZip = File(directory, "${a.descriptor.sha256}.zip")
+        val aStaged = File(directory, "${a.descriptor.sha256}.staged")
         // A non-empty directory at the record path makes the atomic record write fail.
         val blockedRecord = File(directory, ".cache-state/${a.descriptor.sha256}.owned").apply { mkdirs() }
         File(blockedRecord, "blocker").writeText("")
@@ -382,30 +383,104 @@ class LbeMapArtifactTest {
             storeWithServer(directory) { request -> response(request, 200, a.bytes) }
                 .acquire(a.descriptor, transfer(a.descriptor), VERSION) { true }
         }
+        // The same state as a process death after staging: no ZIP is installed without a record.
         assertFalse(aZip.exists())
+        assertTrue(aStaged.isFile)
 
         assertTrue(blockedRecord.deleteRecursively())
+        storeWithServer(directory) { request -> response(request, 200, b.bytes) }
+            .acquire(b.descriptor, transfer(b.descriptor), VERSION) { true }
+        assertFalse(aStaged.exists())
+        assertFalse(aZip.exists())
+    }
+
+    @Test
+    fun `an install interrupted after recording ownership finishes without a transfer`() {
+        val directory = temporary.newFolder("maps")
+        val a = mapFixture("a", "recorded map")
+        val b = mapFixture("b", "next map")
+        val aZip = File(directory, "${a.descriptor.sha256}.zip")
+        val aStaged = File(directory, "${a.descriptor.sha256}.staged")
+        assertThrows(IOException::class.java) {
+            storeWithServer(directory, syncStateDirectory = { throw IOException("sync failed") }) { request ->
+                response(request, 200, a.bytes)
+            }.acquire(a.descriptor, transfer(a.descriptor), VERSION) { true }
+        }
+        // The same state as a process death after the record write and before the rename.
+        assertFalse(aZip.exists())
+        assertTrue(aStaged.isFile)
+
+        val finished = storeWithServer(directory) { error("A staged map needs no download") }
+            .acquire(a.descriptor, null, VERSION) { true }
+        assertEquals(aZip, finished.file)
+        assertFalse(finished.verifiedCacheHit)
+        assertFalse(aStaged.exists())
+
         storeWithServer(directory) { request -> response(request, 200, b.bytes) }
             .acquire(b.descriptor, transfer(b.descriptor), VERSION) { true }
         assertFalse(aZip.exists())
     }
 
     @Test
-    fun `a verified ZIP stays reclaimable when only the record directory sync fails`() {
+    fun `a corrupt staged ZIP is downloaded again with the delivered transfer`() {
         val directory = temporary.newFolder("maps")
-        val a = mapFixture("a", "recorded map")
+        val a = mapFixture("a", "staged map")
+        val corrupt = a.bytes.copyOf().apply { this[0] = (this[0].toInt() xor 1).toByte() }
+        val staged = File(directory, "${a.descriptor.sha256}.staged").apply { writeBytes(corrupt) }
+        var downloads = 0
+
+        val acquisition = storeWithServer(directory) { request ->
+            downloads++
+            response(request, 200, a.bytes)
+        }.acquire(a.descriptor, transfer(a.descriptor), VERSION) { true }
+
+        assertEquals(1, downloads)
+        assertTrue(a.bytes.contentEquals(acquisition.file.readBytes()))
+        assertFalse(staged.exists())
+    }
+
+    @Test
+    fun `an operator ZIP beside an interrupted install is never claimed`() {
+        val directory = temporary.newFolder("maps")
+        val a = mapFixture("a", "operator map")
         val b = mapFixture("b", "next map")
-        val aZip = File(directory, "${a.descriptor.sha256}.zip")
-        assertThrows(IOException::class.java) {
-            storeWithServer(directory, syncStateDirectory = { throw IOException("sync failed") }) { request ->
-                response(request, 200, a.bytes)
-            }.acquire(a.descriptor, transfer(a.descriptor), VERSION) { true }
+        val record = File(directory, ".cache-state/${a.descriptor.sha256}.owned").apply {
+            parentFile!!.mkdirs()
+            writeText("verified")
         }
-        assertTrue(aZip.isFile)
+        val staged = File(directory, "${a.descriptor.sha256}.staged").apply { writeBytes(a.bytes) }
+        val manual = File(directory, "${a.descriptor.sha256}.zip").apply { writeBytes(a.bytes) }
 
         storeWithServer(directory) { request -> response(request, 200, b.bytes) }
             .acquire(b.descriptor, transfer(b.descriptor), VERSION) { true }
-        assertFalse(aZip.exists())
+        assertTrue(manual.isFile)
+        assertFalse(record.exists())
+        assertFalse(staged.exists())
+    }
+
+    @Test
+    fun `an active operator ZIP beside an interrupted install survives the next replacement`() {
+        val directory = temporary.newFolder("maps")
+        val a = mapFixture("a", "operator map")
+        val b = mapFixture("b", "next map")
+        File(directory, ".cache-state/${a.descriptor.sha256}.owned").apply {
+            parentFile!!.mkdirs()
+            writeText("verified")
+        }
+        File(directory, "${a.descriptor.sha256}.staged").writeBytes(a.bytes)
+        val manual = File(directory, "${a.descriptor.sha256}.zip").apply { writeBytes(a.bytes) }
+
+        val cached = storeWithServer(directory) { error("The operator ZIP needs no download") }
+            .acquire(a.descriptor, null, VERSION) { true }
+        assertTrue(cached.verifiedCacheHit)
+        LbeMapArtifactStore(directory).recordActiveMap(a.descriptor)
+        // B is downloaded while A is still active, then replaces it.
+        storeWithServer(directory) { request -> response(request, 200, b.bytes) }
+            .acquire(b.descriptor, transfer(b.descriptor), VERSION) { true }
+        LbeMapArtifactStore(directory).recordActiveMap(b.descriptor)
+
+        assertTrue(manual.isFile)
+        assertFalse(File(directory, "${a.descriptor.sha256}.staged").exists())
     }
 
     @Test

@@ -145,6 +145,7 @@ internal class LbeMapArtifactStore(
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Map cache directory is unavailable")
         val target = File(directory, descriptor.sha256 + ".zip")
         val partial = File(directory, descriptor.sha256 + ".part")
+        val staged = stagedZip(descriptor.sha256)
         prune(descriptor.sha256)
         verifiedCachedFile(descriptor, transferIsCurrent)?.let { return LbeMapAcquisition(it, verifiedCacheHit = true) }
         removeOwnedZip(descriptor.sha256)
@@ -152,9 +153,14 @@ internal class LbeMapArtifactStore(
             throw IOException("Map cache path contains an unrecognized file")
         }
         if (partial.length() > descriptor.size) Files.delete(partial.toPath())
+        // A staged ZIP that no longer matches its digest is discarded and downloaded again.
+        if (staged.isFile && !matchesArtifactIdentity(staged, descriptor.size, descriptor.sha256, transferIsCurrent)) {
+            Files.delete(staged.toPath())
+        }
         var downloadUrl: String? = null
         var authorization: String? = null
-        if (partial.length() < descriptor.size) {
+        // A staged ZIP left by an interrupted install is verified again without a transfer.
+        if (partial.length() < descriptor.size && !staged.isFile) {
             val details = transfer ?: throw RetryableMapDownloadException("Map transfer awaits a live policy")
             val origin = details.serverOrigin ?: throw IOException("Map server origin is unavailable")
             val token = details.token?.takeIf { it.isNotBlank() && it.length <= 4096 }
@@ -169,7 +175,7 @@ internal class LbeMapArtifactStore(
             downloadArtifact(ArtifactDownloadRequest(
                 url = downloadUrl,
                 partialFile = partial,
-                completedFile = target,
+                completedFile = staged,
                 expectedSize = descriptor.size,
                 expectedSha256 = descriptor.sha256,
                 expectedEtag = "\"${descriptor.sha256}\"",
@@ -198,24 +204,18 @@ internal class LbeMapArtifactStore(
             throw IOException(failure.message ?: "Map transfer failed", failure)
         }
 
-        if (!hasZipEntries(target)) {
-            Files.deleteIfExists(target.toPath())
+        if (!hasZipEntries(staged)) {
+            Files.deleteIfExists(staged.toPath())
             checkCurrent()
             throw IOException("Downloaded map is not a valid ZIP archive")
         }
-        // Record ownership before the stale check, so pruning can reclaim a superseded ZIP.
-        try {
-            writeAtomicStateFile(ownershipRecord(descriptor.sha256), VERIFIED_ZIP, syncStateDirectory)
-        } catch (failure: Exception) {
-            // Pruning never reclaims a ZIP without an ownership record. Keep the ZIP if the
-            // record was placed and only the directory sync failed.
-            try {
-                if (!ownershipRecord(descriptor.sha256).isFile) Files.deleteIfExists(target.toPath())
-            } catch (cleanup: IOException) {
-                failure.addSuppressed(cleanup)
-            }
-            throw failure
+        // The ZIP gets its public name only after its ownership record exists, so an
+        // interruption leaves a staged ZIP that pruning removes, never an unrecorded ZIP.
+        writeAtomicStateFile(ownershipRecord(descriptor.sha256), VERIFIED_ZIP, syncStateDirectory)
+        if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw IOException("Map cache path is already occupied")
         }
+        atomicMoveArtifact(staged, target)
         checkCurrent()
         return LbeMapAcquisition(target, verifiedCacheHit = false)
     }
@@ -239,13 +239,16 @@ internal class LbeMapArtifactStore(
 
     private fun ownershipRecord(sha256: String) = File(cacheState, "$sha256.owned")
 
+    private fun stagedZip(sha256: String) = File(directory, "$sha256.staged")
+
     private fun removeOwnedZip(sha256: String) {
         val record = ownershipRecord(sha256)
         if (!record.isFile) return
         // Older clients could leave an empty record without ever installing a ZIP.
-        val verified = record.readText() == VERIFIED_ZIP
+        // A remaining staged ZIP means MDM never installed the public ZIP, so any ZIP there is not ours.
+        val installed = record.readText() == VERIFIED_ZIP && !stagedZip(sha256).exists()
         Files.delete(record.toPath())
-        if (verified) Files.deleteIfExists(File(directory, "$sha256.zip").toPath())
+        if (installed) Files.deleteIfExists(File(directory, "$sha256.zip").toPath())
     }
 
     // Called on the serial map worker only after PICO reports this exact ZIP active.
@@ -269,9 +272,13 @@ internal class LbeMapArtifactStore(
                 removeOwnedZip(sha)
             }
         }
+        // Remove staged ZIPs only after the records above, which check whether one remains.
+        // Keep the staged ZIP of every record kept above, since it shows MDM never installed that ZIP.
         val files = directory.listFiles() ?: throw IOException("Map cache directory could not be listed")
         for (file in files) {
-            if (file.name != "$requested.part" && PART_NAME.matches(file.name) && file.isFile) {
+            if (file.name == "$requested.part" || file.name == "$requested.staged" ||
+                file.name == "$activeSha.staged") continue
+            if ((PART_NAME.matches(file.name) || STAGED_NAME.matches(file.name)) && file.isFile) {
                 Files.delete(file.toPath())
             }
         }
@@ -302,6 +309,7 @@ internal class LbeMapArtifactStore(
         private const val VERIFIED_ZIP = "verified"
         private val SHA256 = Regex("[a-f0-9]{64}")
         private val PART_NAME = Regex("[a-f0-9]{64}\\.part")
+        private val STAGED_NAME = Regex("[a-f0-9]{64}\\.staged")
     }
 }
 
