@@ -206,7 +206,10 @@ replacement for the same assignment.
 If the SDK connection dies during scalar settings, the client records completed
 results and waits for TobService to reconnect. It resumes the current assignment
 automatically, reads back writes that may have reached the headset, and retains
-any accepted IPD result. A release or replacement cancels the pending work.
+any accepted IPD result. IPD and the PICO home app (`startupApp`) have no
+readback, so a call that had not reported a result before the connection died
+is sent again.
+A release or replacement cancels the pending work.
 After a client process restart in the same boot, use Retry or **Reapply settings**
 to resume an interrupted attempt.
 
