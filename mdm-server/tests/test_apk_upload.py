@@ -8,20 +8,20 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 import pytest
 
+from server_test_helpers import reset_server_state
 from styly_mdm import server
 
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
     """Keep upload storage and client-APK broadcasts isolated from other tests."""
-    monkeypatch.setattr(server, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(server, "APK_DIR", tmp_path / "apks")
-    monkeypatch.setattr(server, "BUNDLE_DIR", tmp_path / "bundles")
-    monkeypatch.setattr(server, "REGISTRY_PATH", tmp_path / "device_registry.json")
+    monkeypatch.setattr(
+        server,
+        "get_local_ip_addresses",
+        lambda: ["192.0.2.20", "2001:db8::20"],
+    )
+    monkeypatch.setenv("MDM_ADMIN_HOSTS", "mdm.example")
     monkeypatch.setattr(server, "BUNDLED_CLIENT_DIR", tmp_path / "no-bundle")
-    monkeypatch.setattr(server, "device_registry", {})
-    monkeypatch.setattr(server, "device_groups", {})
-    monkeypatch.setattr(server, "admin_connections", set())
     return server.create_app()
 
 
@@ -93,7 +93,10 @@ def test_uploaded_apk_remains_downloadable(app, monkeypatch):
             download = ts.make_url("/apks/" + result["apk_filename"])
             assert result["apk_url"] == str(download.with_host("192.0.2.10"))
             # The advertised address is intentionally a documentation-only IP.
-            async with session.get(download) as response:
+            async with session.get(
+                download,
+                headers={"Host": f"pico-device.test:{ts.port}"},
+            ) as response:
                 assert response.status == 200
                 assert await response.read() == payload
 
