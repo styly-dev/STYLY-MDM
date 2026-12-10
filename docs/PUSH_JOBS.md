@@ -33,6 +33,13 @@ A map is authorized by the configuration assignment, stays in the map library,
 and goes to PICO import after verification. Only Push jobs enter the Push job
 store, extraction, sync and result-acknowledgement lifecycle.
 
+The server marks the classic directory-offset field as a ZIP64 sentinel when
+its generated ZIP contains ZIP64 end records. This lets Android recognize the
+ZIP64 directory even when Python also writes a representable classic offset.
+The work file is adjusted before it is hashed and published. Existing artifacts
+are never rewritten: if a previously published ZIP fails validation on a device,
+upload the files as a new job; Retry reuses the existing artifact.
+
 Published bytes are immutable for the lifetime of an opaque `artifact_id`. The
 SQLite artifact row stores the unique storage name, exact byte size, SHA-256,
 creation time, and retention state. The SHA-256 is also exposed as a quoted
