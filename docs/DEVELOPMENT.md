@@ -23,11 +23,9 @@ For end-user setup and usage, see the [README](../README.md).
 **Push Files** and **Sync Folder** use server-owned UUID jobs, a SQLite-backed
 lifecycle, immutable artifacts, and an Application-scoped client coordinator.
 Venue maps use the Push/Sync HTTP sender and resumable Android downloader.
-Push ZIP64 archives mark their directory offset before immutable publication so
-Android can read the directory; existing artifacts are not rewritten. See
-[resumable artifact transfer](PUSH_JOBS.md#resumable-artifact-transfer).
 The configuration controller owns the map assignment and PICO import. APK
 installation shares the server-wide download budget with both transfer types.
+See [resumable artifact transfer](PUSH_JOBS.md#resumable-artifact-transfer).
 
 `PushJobStore` serializes SQLite access; `PushJobManager` owns lifecycle decisions
 and commits related state, fences, and revisions together. `push_runtime.py`
