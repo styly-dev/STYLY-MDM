@@ -1605,7 +1605,7 @@ def _mark_zip64_directory_offset(path: Path) -> None:
 
         zip64_pos = directory_offset + directory_size
         locator_pos = eocd_pos - 20
-        if zip64_pos < 0 or zip64_pos + 56 > locator_pos:
+        if zip64_pos + 56 > locator_pos:
             raise ValueError("Generated ZIP has an invalid ZIP64 directory")
         archive.seek(zip64_pos)
         record = struct.unpack("<4sQ2H2I4Q", archive.read(56))
