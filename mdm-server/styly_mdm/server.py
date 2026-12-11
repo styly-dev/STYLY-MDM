@@ -214,6 +214,7 @@ MAX_IDENTITY_DIAGNOSTIC_LEN = 256
 # Connected devices: device_id -> live connection and device state.
 devices: dict[str, dict] = {}
 _device_connection_order = count()
+_LAST_DEVICE_CONNECTION_ORDERS = web.AppKey("last_device_connection_orders", dict)
 
 # One entry per live, not-yet-identified socket. This collection is intentionally
 # absent from every persistence path; its connection_id is live-connection scoped
@@ -2467,6 +2468,7 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
     ws = _websocket_response_factory(heartbeat=30)
     # Order sockets before the handshake can yield. REGISTER can arrive much later.
     connection_order = next(_device_connection_order)
+    last_connection_orders = request.app[_LAST_DEVICE_CONNECTION_ORDERS]
     await ws.prepare(request)
     log.info("Device WebSocket connected from %s", request.remote)
 
@@ -2574,8 +2576,7 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                         break
 
                     new_device_id = registration["device_id"]
-                    owner = devices.get(new_device_id)
-                    if owner is not None and connection_order < owner["connection_order"]:
+                    if connection_order < last_connection_orders.get(new_device_id, -1):
                         log.info("Rejecting registration from superseded connection: %s", new_device_id)
                         await ws.close(
                             code=WSCloseCode.GOING_AWAY,
@@ -2588,8 +2589,8 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                     version_code = registration["version_code"]
                     version_name = registration["version_name"]
                     prev = device_registry.get(new_device_id, {})
-                    # Keep the ownership check and replacement synchronous, including
-                    # removal from the provisional collection during promotion.
+                    # Claim ownership without yielding, including provisional promotion.
+                    # Keep the last owner's order even after the live entry is removed.
                     promoted_from_provisional = provisional_connections.pop(ws, None) is not None
                     device_id = new_device_id
                     socket_identity_kind = kind
@@ -2598,7 +2599,6 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                         _cancel_configuration_delivery(devices[device_id]["ws"])
                     entry = {
                         "ws": ws,
-                        "connection_order": connection_order,
                         "device_id": device_id,
                         "identity_kind": kind,
                         "registration_ready": False,
@@ -2618,6 +2618,7 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                     reports = _reported_device_state(data, entry)
                     entry.update(reports)
                     persisted_reports = {key: value for key, value in reports.items() if key != "current_wifi"}
+                    last_connection_orders[device_id] = connection_order
                     devices[device_id] = entry
                     device_registry[device_id] = {
                         **prev,
@@ -4411,6 +4412,7 @@ def create_app() -> web.Application:
     app[_ADMIN_HOSTS] = _configured_admin_hosts()
     app[_LOGGED_REJECTED_HOSTS] = set()
     app[_CONFIGURATION_PUBLICATIONS] = set()
+    app[_LAST_DEVICE_CONNECTION_ORDERS] = {}
     app.cleanup_ctx.append(_map_staging_cleanup)
     app.on_cleanup.append(_stop_configuration_publications)
     app.on_cleanup.append(_flush_telemetry)

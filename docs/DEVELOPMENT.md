@@ -1926,11 +1926,12 @@ run on the defaults (the push channel needs a live socket).
 A reboot does not always close the client's socket cleanly — the server can still hold
 the pre-reboot WebSocket open (it only notices at the next 30 s heartbeat) when the
 rebooted client has already reconnected and re-registered. Two live connections then
-carry the same `device_id`. The server orders those sockets when their WebSocket
-handlers start. If an older socket attempts its first registration or a provisional
-promotion while a newer socket owns the device, the server closes the older socket
-with code 1001 (issue #120). The check and replacement run without yielding.
-Registration refreshes on the owning socket keep their existing session.
+carry the same `device_id`. The server orders sockets when their WebSocket handlers
+start and keeps the latest owner's order for each device in memory, including after
+disconnect. When an older socket attempts its first registration or provisional
+promotion for that device, the server closes the socket with code 1001 (issue #120).
+The check and ownership update run without yielding. Registration refreshes on the
+owning socket keep their existing session, and later connections can take ownership.
 
 `devices[device_id]["ws"]` is the connection that receives commands. Once a socket
 has registered, `device_ws_handler` uses `_owns_device()` to guard:
@@ -1941,14 +1942,13 @@ has registered, `device_ws_handler` uses `_owns_device()` to guard:
   slot (`DOWNLOAD_COMPLETE`), forward a terminal result (`INSTALL_RESULT`,
   `PUSH_FILES_RESULT`), or consume a self-update verification — finishing the live
   client's job behind its back. A first `REGISTER` uses the connection order check above.
-- **Teardown.** Only the owner can free transfer slots, drop the install-dispatch
-  record, or fail a pending self-update verification. Registration removal and
-  related synchronous cleanup happen before awaiting admin notification, so a
-  reconnect cannot lose its new entry to the old disconnect handler.
-
-Without that guard the stale socket's teardown deleted the *live* registration, so a
-reconnected device showed as `offline` in the console until its next `BATTERY_UPDATE`
-raised `KeyError` and killed the surviving connection (issue #70).
+- **Teardown.** Only the current owner can remove the live registration, free
+  transfer slots, drop the install-dispatch record, or fail a pending self-update
+  verification. Registration removal and related synchronous cleanup happen before
+  awaiting admin notification. Before the ownership check, a stale socket could
+  delete the live registration. The console then showed the device as `offline`,
+  and its next `BATTERY_UPDATE` raised `KeyError` and ended the surviving connection
+  (issue #70).
 
 ## Server Discovery Protocol
 
