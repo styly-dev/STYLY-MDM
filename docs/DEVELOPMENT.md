@@ -1941,8 +1941,11 @@ a time and makes two promises:
    finished.
 2. **Committed state is always published.** Push state committed to SQLite during
    registration is published to admins even if the acknowledgement fails or the
-   socket no longer owns the device afterwards. `register_device` and
-   `refresh_registration` publish their snapshots in a `finally` block.
+   socket no longer owns the device afterwards. Each store write appends its
+   snapshot to the registration's publication list as soon as it commits, so a
+   later write that fails cannot drop an earlier one. For example, an artifact
+   mismatch first stores a fence and then fails the job. `register_device` and
+   `refresh_registration` publish that list in a `finally` block.
 
 The gate keeps the newest admitted connection order for each device in memory,
 including after disconnect. When an older socket tries a first registration or a

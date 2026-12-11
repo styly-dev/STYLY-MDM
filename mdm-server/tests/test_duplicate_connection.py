@@ -752,3 +752,47 @@ async def test_committed_registration_state_is_published(
                 await asyncio.sleep(0.01)
             await _assert_fence_published(runtime, job)
             assert _DEVICE_ID not in runtime.sessions
+
+
+@pytest.mark.asyncio
+async def test_partially_applied_active_report_is_published(tmp_path, monkeypatch):
+    """Promise 2: when an active report commits its fence and the following
+    failure transition raises, the committed fence still reaches the admins."""
+    server._apply_data_dir(str(tmp_path))
+    app = server.create_app()
+    runtime = app["push_runtime"]
+    async with TestServer(app) as ts, aiohttp.ClientSession() as client:
+        job = await _create_fenceable_job(runtime)
+
+        async def fail_transition(*args, **kwargs):
+            raise RuntimeError("simulated SQLite failure")
+
+        monkeypatch.setattr(runtime.manager, "transition_device", fail_transition)
+        async with client.ws_connect(ts.make_url("/ws/admin")) as admin, \
+                client.ws_connect(ts.make_url("/ws/device")) as device:
+            # The reported artifact does not match the assignment: the server stores
+            # a fence first, then tries to fail the job's device state.
+            await device.send_json({
+                **_REGISTRATION, "push_state": {"status": "available"},
+                "push_runtime": {"active": {
+                    "job_id": job["job_id"], "attempt": 1, "phase": "downloading",
+                    "artifact_id": "a-different-artifact",
+                }},
+            })
+            stored = None
+            for _ in range(200):
+                stored = await runtime.manager.get_snapshot(job["job_id"])
+                if stored["devices"][_DEVICE_ID]["device_fence"] is not None:
+                    break
+                await asyncio.sleep(0.01)
+            assert stored["revision"] > job["revision"]
+
+            async def published_revision():
+                while True:
+                    message = await _recv_type(admin, "PUSH_JOB_UPDATED", timeout=2)
+                    assert message is not None
+                    if message["job_id"] == job["job_id"]:
+                        return message["revision"]
+
+            assert await asyncio.wait_for(published_revision(), 5) == stored["revision"]
+            assert runtime.publication_revisions[job["job_id"]] == stored["revision"]

@@ -933,10 +933,8 @@ class PushRuntime:
         runtime = payload.get("push_runtime")
         active_report = runtime.get("active") if isinstance(runtime, dict) else None
         if isinstance(active_report, dict):
-            snapshots.extend(
-                await self._registration_active_snapshots(
-                    device_id, session, active_report, deferred_rejections
-                )
+            await self._adopt_active_report(
+                device_id, session, active_report, snapshots, deferred_rejections
             )
             return
         # A missing process UUID on an offline-timeout fence is safe to
@@ -1096,13 +1094,19 @@ class PushRuntime:
             return None
         return session
 
-    async def _registration_active_snapshots(
+    async def _adopt_active_report(
         self,
         device_id: str,
         session: LiveSession,
         active_report: dict[str, Any],
+        snapshots: list[dict[str, Any]],
         deferred_rejections: list[dict[str, Any]] | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> None:
+        """Apply a REGISTER active report, appending each committed snapshot.
+
+        Every store write is appended to [snapshots] as soon as it commits, so the
+        caller publishes it even if a later step of this report fails.
+        """
         job_id = active_report.get("job_id")
         attempt = active_report.get("attempt")
         phase = active_report.get("phase")
@@ -1113,25 +1117,26 @@ class PushRuntime:
             or attempt != 1
             or not isinstance(phase, str)
         ):
-            return await self.manager.add_opaque_fence(
+            snapshots.extend(await self.manager.add_opaque_fence(
                 device_id,
                 self.manager.opaque_identity_for_active(active_report),
                 ProtocolMode.JOB_V1,
                 session.process_instance_id,
                 "REGISTER reported malformed active Push/Sync state",
-            )
+            ))
+            return
 
         transfer_key = TransferKey("push", device_id, job_id, 1)
         transfer_owner = (self.leases.token(transfer_key), self.transfers.get(transfer_key))
         assignment = await self.manager.assignment(job_id, device_id)
         if assignment is None:
-            snapshots = await self.manager.add_opaque_fence(
+            snapshots.extend(await self.manager.add_opaque_fence(
                 device_id,
                 self.manager.opaque_identity_for_active(active_report),
                 ProtocolMode.JOB_V1,
                 session.process_instance_id,
                 "REGISTER reported an active Push/Sync job unknown to this server",
-            )
+            ))
             if active_report.get("status") == "interrupted":
                 await self._send_resume_rejected(
                     session,
@@ -1140,20 +1145,20 @@ class PushRuntime:
                     revision=active_report.get("revision"),
                     deferred_rejections=deferred_rejections,
                 )
-            return snapshots
+            return
 
         reported_artifact = active_report.get("artifact_id")
         if (
             not isinstance(reported_artifact, str)
             or reported_artifact != assignment.get("artifact_id")
         ):
-            snapshots = await self.manager.add_opaque_fence(
+            snapshots.extend(await self.manager.add_opaque_fence(
                 device_id,
                 self.manager.opaque_identity_for_active(active_report),
                 ProtocolMode.JOB_V1,
                 session.process_instance_id,
                 "REGISTER active state conflicted with the canonical artifact",
-            )
+            ))
             current = DeviceState(assignment["state"])
             if current not in {
                 DeviceState.SUCCEEDED,
@@ -1190,23 +1195,24 @@ class PushRuntime:
                     revision=active_report.get("revision"),
                     deferred_rejections=deferred_rejections,
                 )
-            return snapshots
+            return
 
         if active_report.get("status") == "interrupted":
-            return await self._resume_interrupted_report(
+            snapshots.extend(await self._resume_interrupted_report(
                 session, device_id, active_report, assignment,
                 deferred_rejections=deferred_rejections,
-            )
+            ))
+            return
         if assignment["state"] != DeviceState.RECONCILING.value:
-            return []
+            return
         if phase == "downloading" and self.leases.token(
             TransferKey("push", device_id, job_id, 1)
         ) is None:
             # A server restart revokes every in-memory HTTP lease. The old URL
             # will be rejected; wait for interrupted evidence and manual Resume.
-            return []
+            return
         try:
-            outcome, snapshots = await self.manager.reconcile_report(
+            outcome, reconciled = await self.manager.reconcile_report(
                 job_id,
                 device_id,
                 1,
@@ -1214,8 +1220,9 @@ class PushRuntime:
                 phase,
                 None,
             )
+            snapshots.extend(reconciled)
             if outcome != "active":
-                return []
+                return
             if phase == "downloading":
                 if self.scheduler is not None:
                     await self.scheduler.reconcile_active_transfer(
@@ -1228,9 +1235,8 @@ class PushRuntime:
                 self.transfers.release_exact(
                     TransferKey("push", device_id, job_id, 1), "transfer_complete"
                 )
-            return snapshots
         except StoreConflict:
-            return []
+            return
 
     async def disconnect_device(
         self, device_id: str | None, ws: RuntimeWebSocketResponse

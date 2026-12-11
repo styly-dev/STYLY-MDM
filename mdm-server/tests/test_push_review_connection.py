@@ -17,7 +17,9 @@ from styly_mdm.push_runtime import PushRuntime
 from styly_mdm.push_scheduler import LiveSession, PushScheduler
 from styly_mdm.push_transfer_leases import PushTransferLeases
 from styly_mdm.transfer_registry import TransferKey, TransferRegistry
-from push_test_helpers import LegacyEvents, Scheduler, Ws, downloading_job, manager, ready_job, request
+from push_test_helpers import (
+    LegacyEvents, Scheduler, Ws, active_report_snapshots, downloading_job, manager, ready_job, request,
+)
 
 
 class SnapshotWs(Ws):
@@ -118,7 +120,7 @@ async def test_interrupted_reports_preserve_paused_work_and_replacement_slot(
 
     async def send_report():
         if report_path == "registration":
-            published.extend(await runtime._registration_active_snapshots("D1", session, report))
+            published.extend(await active_report_snapshots(runtime, "D1", session, report))
         else:
             await runtime._handle_reconcile_report(session, "D1", report)
 
@@ -1184,7 +1186,7 @@ async def test_registration_active_artifact_conflict_fails_and_fences(tmp_path):
             owner_lock=asyncio.Lock(),
             http_base="http://server",
         )
-        snapshots = await runtime._registration_active_snapshots(
+        snapshots = await active_report_snapshots(runtime, 
             "D1",
             session,
             {
@@ -1247,7 +1249,7 @@ async def test_server_restart_active_registration_does_not_reuse_revoked_http_le
         runtime.leases = leases
         session = live_session({"push_job_id_v1"}, session_id="new")
 
-        snapshots = await runtime._registration_active_snapshots(
+        snapshots = await active_report_snapshots(runtime, 
             "D1",
             session,
             {
@@ -1304,7 +1306,7 @@ async def test_active_registration_after_offline_download_releases_transfer_slot
     runtime.leases = leases
     session = live_session({"push_job_id_v1"}, session_id="new")
 
-    snapshots = await runtime._registration_active_snapshots(
+    snapshots = await active_report_snapshots(runtime, 
         "D1",
         session,
         {
@@ -1360,7 +1362,7 @@ async def test_interrupted_registration_uses_revision_without_session_resume_cap
         http_base="http://server",
     )
 
-    snapshots = await runtime._registration_active_snapshots(
+    snapshots = await active_report_snapshots(runtime, 
         "D1",
         session,
         {
