@@ -5,6 +5,7 @@ import json
 import pytest
 import pytest_asyncio
 
+from server_test_helpers import reset_server_state
 from styly_mdm import recording_control as recording
 
 
@@ -132,7 +133,7 @@ async def test_real_websocket_registration_and_capability_refresh(tmp_path):
     from aiohttp.test_utils import TestServer
     from styly_mdm import server
 
-    collections = (server.devices, server.device_registry, server.device_groups,
+    collections = (server.devices, server.device_registry,
                    server.provisional_connections, server.admin_connections)
     for collection in collections:
         collection.clear()
@@ -259,7 +260,7 @@ async def test_real_websocket_multi_device_mixed_outcomes(tmp_path):
     from aiohttp.test_utils import TestServer
     from styly_mdm import server
 
-    collections = (server.devices, server.device_registry, server.device_groups,
+    collections = (server.devices, server.device_registry,
                    server.provisional_connections, server.admin_connections)
     for collection in collections:
         collection.clear()
@@ -324,7 +325,7 @@ async def test_real_admin_can_start_healthy_headset_while_peer_status_send_is_bl
     from aiohttp.test_utils import TestServer
     from styly_mdm import server
 
-    collections = (server.devices, server.device_registry, server.device_groups,
+    collections = (server.devices, server.device_registry,
                    server.provisional_connections, server.admin_connections)
     for collection in collections:
         collection.clear()

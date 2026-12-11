@@ -4,7 +4,7 @@ A lightweight Mobile Device Management (MDM) system purpose-built for Location B
 
 STYLY-MDM currently supports PICO devices (PICO OS with Business Mode). Support for other device platforms is planned for the future.
 
-> **Note:** STYLY-MDM is designed for use within a local area network (LAN). It does not include any authentication mechanism. Do not expose the server to the public internet.
+> **Note:** STYLY-MDM is designed for use within a local area network (LAN). It does not include any authentication mechanism. Restrict management access to trusted operators. The package editor can display saved Wi-Fi passwords across all packages. Do not expose the server to the public internet.
 
 <img width="898" height="913" alt="STYLY-MDM" src="docs/images/screenshot.png" />
 
@@ -13,6 +13,7 @@ STYLY-MDM currently supports PICO devices (PICO OS with Business Mode). Support 
 - **Multi-device launch** — select devices with the checkboxes (use the header checkbox to select all) and send an app launch command to them at once; offline devices are skipped automatically
 - **Persistent device list** — once an HMD has connected it stays in the list with an `online`/`offline` status instead of vanishing on disconnect; offline devices keep their last-known details, can be pre-labeled, and can be forgotten when decommissioned
 - **Battery monitoring** — connected clients report battery percentage and charging state, and the console highlights low-battery devices
+- **Configuration packages** — share published settings across groups of PICO 4 Ultra Enterprise devices. Offline members receive the latest version when they connect. Manage Groups shows per-device readback and Retry. See [configuration packages](docs/DEVELOPMENT.md#configuration-packages) and [Wi-Fi setup and recovery](docs/WIFI_SETTINGS.md).
 - **Auto-reconnect with a bounded window** — the web console reconnects automatically with exponential backoff; the MDM client retries (with UDP discovery) only inside a short connection window after a network change or disconnect, then goes fully silent — `Standby (no server found)` — so a fleet running without a server pays no standby-battery or network cost. Toggling Wi-Fi, rebooting, or restarting the client opens a fresh window; the window length and retry interval are configurable via `/sdcard/styly-mdm/config.json` (see [Client standby behavior](#client-standby-behavior-and-how-to-tune-it))
 - **Boot persistence** — the MDM client starts automatically on HMD boot via `BOOT_COMPLETED` and PICO auto-boot intents
 - **Activity log** — every launch command and result is shown in the web console with timestamps
@@ -79,15 +80,23 @@ Open `http://<server-ip>:7070` in a browser to access the web console.
 | Setting | Env var | Flag | Default |
 |---------|---------|------|---------|
 | HTTP/WebSocket port | `MDM_WS_PORT` | `--port` | `7070` |
+| Additional DNS names for the admin console and API | `MDM_ADMIN_HOSTS` | — | none |
 | UDP discovery port | `MDM_DISCOVERY_PORT` | — | `7071` |
 | Data directory (APKs, Push jobs/artifacts, device registry) | `MDM_DATA_DIR` | `--data-dir` | current directory |
 | Simultaneous device downloads, server-wide | `MDM_MAX_CONCURRENT_TRANSFERS` | `--max-concurrent-transfers` | `5` |
 | APK transfer timeout in seconds | `MDM_TRANSFER_TIMEOUT` | — | `600` |
 | Seconds a retiring device must stay silent before the retire counts as done | `MDM_RETIRE_TIMEOUT` | — | `120` |
 
+The admin console accepts `localhost`, loopback addresses and the server's LAN
+IP addresses by default. To use a local DNS name, set `MDM_ADMIN_HOSTS` when
+starting the server, for example `MDM_ADMIN_HOSTS=mdm.local,mdm.office.example uvx styly-mdm`.
+Use exact hostnames without a scheme or port. Headsets can keep their existing server URLs.
+If the console is opened at an address that is not allowed, it shows a message
+naming `MDM_ADMIN_HOSTS`, and the server logs a warning for that host.
+
 The **data directory** holds everything the server persists: uploaded APKs (`apks/`), Push metadata (`push_jobs.sqlite3`), artifact bytes (`push-artifacts/`), upload work (`push-work/`), and the device registry (`device_registry.json`). It defaults to the directory the server is started from, so `uvx styly-mdm` in a fresh directory comes up with no devices or groups. Pass `--data-dir` to pin it somewhere stable.
 
-**Transfer throttling** keeps a large fan-out — an APK install, a file push, or a folder sync — from making every device download at the same instant (an APK or a pushed bundle can be up to 2 GiB). All jobs share one server-wide pool: at most `--max-concurrent-transfers` devices download at once; the rest queue, and a slot frees as soon as its device reports the download finished. `MDM_TRANSFER_TIMEOUT` caps APK download slots. Push slots instead use a lease that expires after 60 seconds without successful HTTP writes; validation and application do not occupy a download slot. The [Developer Guide](docs/DEVELOPMENT.md) documents the full slot-release rules.
+**Transfer throttling** queues APK installs, file pushes, and folder syncs in a shared server-wide pool sized by `--max-concurrent-transfers`. The server accepts APK uploads up to 4 GiB and Push/Sync source files up to 2 GiB in total per job. An APK download slot is released when the device reports completion or when `MDM_TRANSFER_TIMEOUT` expires. Push slots use a lease that expires after 60 seconds without successful HTTP writes. The [Developer Guide](docs/DEVELOPMENT.md) documents the full slot-release rules.
 
 > **Only one server per discovery port.** Devices connect to whichever server answers discovery first, so two servers sharing a discovery port would split them nondeterministically. To prevent that, the server broadcasts a probe on startup and exits if another STYLY-MDM server answers:
 >
