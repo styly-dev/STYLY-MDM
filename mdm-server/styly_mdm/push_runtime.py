@@ -847,67 +847,70 @@ class PushRuntime:
             http_base=http_base,
             push_state_available=push_state_status != "unavailable",
         )
-        async with lock:
-            if (
-                self.registration_candidates.get(device_id) is not ws
-                or not self._legacy_owns_device(device_id, ws)
-            ):
-                return
+        try:
+            async with lock:
+                if (
+                    self.registration_candidates.get(device_id) is not ws
+                    or not self._legacy_owns_device(device_id, ws)
+                ):
+                    return
 
-            previous = self.sessions.get(device_id)
-            if previous is not None and previous.ws is not ws:
-                self.sessions.pop(device_id, None)
-                if self.scheduler is not None:
-                    self.scheduler.forget_reconciliation(device_id)
-                self.pending_disconnects.add(device_id)
-            # An old offline event must commit before a new session can own work.
-            # The same lock protects the background retry, so it cannot later
-            # withdraw authority granted by this new registration.
-            if device_id in self.pending_disconnects:
-                try:
-                    snapshots.extend(await self._settle_pending_disconnect(device_id))
-                except Exception:
-                    self._start_disconnect_recovery(device_id)
-                    raise
-
-            # An unavailable durable store cannot authoritatively report absence:
-            # the in-memory coordinator starts empty until it recovers the state on
-            # its own. Keep canonical reconciliation and fences untouched until the
-            # client registers (or refreshes) with available state.
-            if session.push_state_available:
-                await self._adopt_registration_runtime(
-                    session, payload, snapshots, deferred_rejections
-                )
-
-            if (
-                self.registration_candidates.get(device_id) is not ws
-                or not self._legacy_owns_device(device_id, ws)
-            ):
-                return
-            self.sessions[device_id] = session
-            try:
-                await asyncio.wait_for(
-                    ws.send_str(
-                        json.dumps(
-                            {"type": "REGISTERED", "session_id": session.session_id},
-                            separators=(",", ":"),
-                        )
-                    ),
-                    self.send_timeout,
-                )
-            except BaseException:
-                if self.sessions.get(device_id) is session:
+                previous = self.sessions.get(device_id)
+                if previous is not None and previous.ws is not ws:
                     self.sessions.pop(device_id, None)
-                raise
-            if not self._legacy_owns_device(device_id, ws):
-                return
-            self.legacy.devices[device_id]["registration_ready"] = True
-            if self.registration_candidates.get(device_id) is ws:
-                self.registration_candidates.pop(device_id, None)
-            registered = True
+                    if self.scheduler is not None:
+                        self.scheduler.forget_reconciliation(device_id)
+                    self.pending_disconnects.add(device_id)
+                # An old offline event must commit before a new session can own work.
+                # The same lock protects the background retry, so it cannot later
+                # withdraw authority granted by this new registration.
+                if device_id in self.pending_disconnects:
+                    try:
+                        snapshots.extend(await self._settle_pending_disconnect(device_id))
+                    except Exception:
+                        self._start_disconnect_recovery(device_id)
+                        raise
 
-        for snapshot in snapshots:
-            await self.publish(snapshot)
+                # An unavailable durable store cannot authoritatively report absence:
+                # the in-memory coordinator starts empty until it recovers the state on
+                # its own. Keep canonical reconciliation and fences untouched until the
+                # client registers (or refreshes) with available state.
+                if session.push_state_available:
+                    await self._adopt_registration_runtime(
+                        session, payload, snapshots, deferred_rejections
+                    )
+
+                if (
+                    self.registration_candidates.get(device_id) is not ws
+                    or not self._legacy_owns_device(device_id, ws)
+                ):
+                    return
+                self.sessions[device_id] = session
+                try:
+                    await asyncio.wait_for(
+                        ws.send_str(
+                            json.dumps(
+                                {"type": "REGISTERED", "session_id": session.session_id},
+                                separators=(",", ":"),
+                            )
+                        ),
+                        self.send_timeout,
+                    )
+                except BaseException:
+                    if self.sessions.get(device_id) is session:
+                        self.sessions.pop(device_id, None)
+                    raise
+                if not self._legacy_owns_device(device_id, ws):
+                    return
+                self.legacy.devices[device_id]["registration_ready"] = True
+                if self.registration_candidates.get(device_id) is ws:
+                    self.registration_candidates.pop(device_id, None)
+                registered = True
+
+        finally:
+            # SQLite changes committed above are published even when this socket
+            # stopped owning the device or the acknowledgement failed afterwards.
+            await self._publish_snapshots(snapshots)
         if not registered:
             return
         await self._after_registration(
@@ -1007,37 +1010,39 @@ class PushRuntime:
         lock = self._device_lock(device_id)
         snapshots: list[dict[str, Any]] = []
         deferred_rejections: list[dict[str, Any]] = []
-        async with lock:
-            session = self._registered_session(ws, device_id)
-            if session is None:
-                return
-            entry = self.legacy.devices[device_id]
-            if _uuid_v4_or_none(payload.get("process_instance_id")) != (
-                session.process_instance_id
-            ):
-                # A different process cannot share this socket; keep the session.
-                log.warning("Ignoring Push refresh with a different process: %s", device_id)
-            else:
-                push_state_status = parse_push_state_status(payload.get("push_state"))
-                became_available = (
-                    push_state_status != "unavailable" and not session.push_state_available
-                )
-                session.capabilities = self._registered_capabilities(payload)
-                session.push_state_available = push_state_status != "unavailable"
-                entry["push_state_status"] = push_state_status
-                if became_available:
-                    await self._adopt_registration_runtime(
-                        session, payload, snapshots, deferred_rejections
+        try:
+            async with lock:
+                session = self._registered_session(ws, device_id)
+                if session is None:
+                    return
+                entry = self.legacy.devices[device_id]
+                if _uuid_v4_or_none(payload.get("process_instance_id")) != (
+                    session.process_instance_id
+                ):
+                    # A different process cannot share this socket; keep the session.
+                    log.warning("Ignoring Push refresh with a different process: %s", device_id)
+                else:
+                    push_state_status = parse_push_state_status(payload.get("push_state"))
+                    became_available = (
+                        push_state_status != "unavailable" and not session.push_state_available
                     )
-            await asyncio.wait_for(
-                ws.send_str(json.dumps({
-                    "type": "REGISTERED",
-                    "session_id": session.session_id,
-                }, separators=(",", ":"))),
-                self.send_timeout,
-            )
-        for snapshot in snapshots:
-            await self.publish(snapshot)
+                    session.capabilities = self._registered_capabilities(payload)
+                    session.push_state_available = push_state_status != "unavailable"
+                    entry["push_state_status"] = push_state_status
+                    if became_available:
+                        await self._adopt_registration_runtime(
+                            session, payload, snapshots, deferred_rejections
+                        )
+                await asyncio.wait_for(
+                    ws.send_str(json.dumps({
+                        "type": "REGISTERED",
+                        "session_id": session.session_id,
+                    }, separators=(",", ":"))),
+                    self.send_timeout,
+                )
+        finally:
+            # Committed changes are published even if the acknowledgement fails.
+            await self._publish_snapshots(snapshots)
         self._spawn_background(
             self.legacy.broadcast_device_list(), name=f"push-state-refresh-{device_id}"
         )
@@ -2115,6 +2120,10 @@ class PushRuntime:
             "type": "PUSH_RECONCILIATION_STATE", **self.scheduler.reconciliation_snapshot()
         }
         self.publication_wake.set()
+
+    async def _publish_snapshots(self, snapshots: list[dict[str, Any]]) -> None:
+        for snapshot in snapshots:
+            await self.publish(snapshot)
 
     async def publish(self, snapshot: dict[str, Any]) -> None:
         job_id = snapshot["job_id"]

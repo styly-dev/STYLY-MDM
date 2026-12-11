@@ -10,6 +10,10 @@ ownership by when the WebSocket handlers started:
   * nor free the live connection's transfer slots or settle its pending state,
   * telemetry arriving late on the stale socket must be ignored rather than
     raise KeyError and take the surviving connection's handler down with it,
+  * a newer connection takes ownership only after the admitted registration has
+    committed its Push state and been acknowledged, on every REGISTER path,
+  * Push state committed during registration is published even if ownership
+    moves or the acknowledgement fails afterwards,
   * and a normal single-connection disconnect must still go offline as before.
 
 Structured like test_retire.py: deterministic unit tests with FakeWS, plus
@@ -600,48 +604,72 @@ def test_e2e_stale_teardown_does_not_free_the_live_transfer_slot(tmp_path):
     asyncio.run(body())
 
 
+_DEVICE_ID = "64b19041-0b8c-4ef4-82fd-000000000000"
+_REGISTRATION = {
+    "type": "REGISTER", "identity_scheme": server.IDENTITY_SCHEME,
+    "device_id": _DEVICE_ID, "push_state": {"status": "unavailable"},
+    "process_instance_id": "252e30d0-82bb-4982-94dd-9e46b23b6ded",
+}
+# Recovering Push state reports unknown active work, which commits a fence.
+_RECOVERING_REGISTRATION = {
+    **_REGISTRATION, "push_state": {"status": "available"},
+    "push_runtime": {"active": {"job_id": "unknown", "attempt": 1, "phase": "downloading"}},
+}
+_PROVISIONAL_REGISTRATION = {
+    "type": "REGISTER", "identity_scheme": server.IDENTITY_SCHEME, "device_id": None,
+    "identity": {
+        "state": "provisional", "status": "resolving", "diagnostic": "", "mint_attempted": False,
+    },
+}
+
+
+async def _create_fenceable_job(runtime):
+    _, job = await runtime.store.create_job(
+        canonicalize_create_request(push_request(_DEVICE_ID)),
+        {_DEVICE_ID: (ProtocolMode.JOB_V1, {"push_job_id_v1"})}, 60_000,
+    )
+    return job
+
+
+async def _assert_fence_published(runtime, job):
+    updated = await runtime.manager.get_snapshot(job["job_id"])
+    assert updated["devices"][_DEVICE_ID]["device_fence"] is not None
+    assert updated["revision"] > job["revision"]
+    assert runtime.publication_revisions[job["job_id"]] == updated["revision"]
+
+
 @pytest.mark.asyncio
-async def test_replacement_waits_for_owners_push_refresh(tmp_path, monkeypatch):
+@pytest.mark.parametrize("registration_kind", ["first", "provisional-promotion", "refresh"])
+async def test_replacement_waits_for_the_admitted_registration(
+    tmp_path, monkeypatch, registration_kind,
+):
+    """Promise 1: an admitted registration commits Push state and is acknowledged
+    before a newer connection takes ownership, whichever REGISTER path it took."""
     server._apply_data_dir(str(tmp_path))
     app = server.create_app()
     runtime = app["push_runtime"]
-    device_id = "64b19041-0b8c-4ef4-82fd-000000000000"
-    registration = {
-        "type": "REGISTER", "identity_scheme": server.IDENTITY_SCHEME,
-        "device_id": device_id, "push_state": {"status": "unavailable"},
-        "process_instance_id": "252e30d0-82bb-4982-94dd-9e46b23b6ded",
-    }
     async with TestServer(app) as ts, aiohttp.ClientSession() as client:
         url = ts.make_url("/ws/device")
         async with client.ws_connect(url) as old, client.ws_connect(url) as new:
-            await old.send_json(registration)
-            first_ack = await _recv_type(old, "REGISTERED")
-            old_owner = server.devices[device_id]["ws"]
-            _, job = await runtime.store.create_job(
-                canonicalize_create_request(push_request(device_id)),
-                {device_id: (ProtocolMode.JOB_V1, {"push_job_id_v1"})}, 60_000,
-            )
-            refresh_started = asyncio.Event()
+            first_ack = None
+            if registration_kind == "refresh":
+                await old.send_json(_REGISTRATION)
+                first_ack = await _recv_type(old, "REGISTERED")
+            elif registration_kind == "provisional-promotion":
+                await old.send_json(_PROVISIONAL_REGISTRATION)
+                assert await _recv_type(old, "REGISTERED_PROVISIONAL") is not None
+            job = await _create_fenceable_job(runtime)
+
+            commit_started = asyncio.Event()
             replacement_received = asyncio.Event()
-            finish_refresh = asyncio.Event()
+            finish_commit = asyncio.Event()
             ack_owners = []
-            send_text = old_owner.send_current_text
-
-            async def observe_write(resolve, **kwargs):
-                def capture_owner():
-                    text = resolve()
-                    if text and json.loads(text)["type"] == "REGISTERED":
-                        ack_owners.append(server.devices[device_id]["ws"])
-                    return text
-                return await send_text(capture_owner, **kwargs)
-
-            monkeypatch.setattr(old_owner, "send_current_text", observe_write)
             add_fence = runtime.manager.add_opaque_fence
             parse = server._parse_registration
 
             async def pause_fence(*args, **kwargs):
-                refresh_started.set()
-                await finish_refresh.wait()
+                commit_started.set()
+                await finish_commit.wait()
                 return await add_fence(*args, **kwargs)
 
             def observe_registration(data, remote):
@@ -651,29 +679,76 @@ async def test_replacement_waits_for_owners_push_refresh(tmp_path, monkeypatch):
 
             monkeypatch.setattr(runtime.manager, "add_opaque_fence", pause_fence)
             monkeypatch.setattr(server, "_parse_registration", observe_registration)
-            # Recovering Push state reports unknown active work. The old owner's
-            # report must be committed and acknowledged before the handoff.
-            await old.send_json({
-                **registration, "push_state": {"status": "available"},
-                "push_runtime": {"active": {"job_id": "unknown", "attempt": 1,
-                                            "phase": "downloading"}},
-            })
+            await old.send_json(_RECOVERING_REGISTRATION)
             try:
-                await asyncio.wait_for(refresh_started.wait(), 2)
-                await new.send_json({**registration, "model": "replacement"})
-                await asyncio.wait_for(replacement_received.wait(), 2)
-                assert server.devices[device_id]["ws"] is old_owner
-            finally:
-                finish_refresh.set()
+                await asyncio.wait_for(commit_started.wait(), 2)
+                old_owner = server.devices[_DEVICE_ID]["ws"]
+                send_text = old_owner.send_current_text
 
-            assert await _recv_type(old, "REGISTERED") == first_ack
+                async def observe_write(resolve, **kwargs):
+                    def capture_owner():
+                        text = resolve()
+                        if text and json.loads(text)["type"] == "REGISTERED":
+                            ack_owners.append(server.devices[_DEVICE_ID]["ws"])
+                        return text
+                    return await send_text(capture_owner, **kwargs)
+
+                monkeypatch.setattr(old_owner, "send_current_text", observe_write)
+                await new.send_json({**_REGISTRATION, "model": "replacement"})
+                await asyncio.wait_for(replacement_received.wait(), 2)
+                await asyncio.sleep(0.05)
+                assert server.devices[_DEVICE_ID]["ws"] is old_owner
+            finally:
+                finish_commit.set()
+
+            old_ack = await _recv_type(old, "REGISTERED")
+            assert old_ack is not None
+            if first_ack is not None:
+                assert old_ack == first_ack
             new_ack = await _recv_type(new, "REGISTERED")
-            assert new_ack["session_id"] != first_ack["session_id"]
-            assert server.devices[device_id]["ws"] is runtime.sessions[device_id].ws
-            assert server.devices[device_id]["ws"] is not old_owner
-            assert server.devices[device_id]["push_state_status"] == "unavailable"
+            assert new_ack["session_id"] != old_ack["session_id"]
+            assert server.devices[_DEVICE_ID]["ws"] is runtime.sessions[_DEVICE_ID].ws
+            assert server.devices[_DEVICE_ID]["ws"] is not old_owner
+            assert server.devices[_DEVICE_ID]["push_state_status"] == "unavailable"
             assert ack_owners == [old_owner]
-            updated = await runtime.manager.get_snapshot(job["job_id"])
-            assert updated["devices"][device_id]["device_fence"] is not None
-            assert updated["revision"] > job["revision"]
-            assert runtime.publication_revisions[job["job_id"]] == updated["revision"]
+            await _assert_fence_published(runtime, job)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["ack-fails", "ownership-moves"])
+async def test_committed_registration_state_is_published(
+    tmp_path, monkeypatch, interruption,
+):
+    """Promise 2: Push state committed during registration reaches the admins even
+    when the acknowledgement fails or the socket stops owning the device."""
+    server._apply_data_dir(str(tmp_path))
+    app = server.create_app()
+    runtime = app["push_runtime"]
+    async with TestServer(app) as ts, aiohttp.ClientSession() as client:
+        async with client.ws_connect(ts.make_url("/ws/device")) as device:
+            job = await _create_fenceable_job(runtime)
+            add_fence = runtime.manager.add_opaque_fence
+            committed = asyncio.Event()
+
+            async def interrupt_after_commit(*args, **kwargs):
+                result = await add_fence(*args, **kwargs)
+                owner = server.devices[_DEVICE_ID]["ws"]
+                if interruption == "ack-fails":
+                    async def fail_ack(resolve, **_kwargs):
+                        raise ConnectionResetError("ACK lost")
+                    monkeypatch.setattr(owner, "send_current_text", fail_ack)
+                else:
+                    # Simulate a handoff that lands right after the SQLite commit.
+                    server.devices[_DEVICE_ID] = {**server.devices[_DEVICE_ID], "ws": object()}
+                committed.set()
+                return result
+
+            monkeypatch.setattr(runtime.manager, "add_opaque_fence", interrupt_after_commit)
+            await device.send_json(_RECOVERING_REGISTRATION)
+            await asyncio.wait_for(committed.wait(), 2)
+            for _ in range(100):
+                if job["job_id"] in runtime.publication_revisions:
+                    break
+                await asyncio.sleep(0.01)
+            await _assert_fence_published(runtime, job)
+            assert _DEVICE_ID not in runtime.sessions

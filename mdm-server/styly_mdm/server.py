@@ -7,6 +7,7 @@ Static files for the web console are served from ./static/.
 
 import argparse
 import asyncio
+import contextlib
 import copy
 import hashlib
 import hmac
@@ -24,7 +25,7 @@ import time
 import uuid
 import zipfile
 from collections import defaultdict
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass, field, replace
 from ipaddress import ip_address
 from itertools import count
@@ -213,23 +214,48 @@ MAX_VERSION_NAME_LEN = 64
 MAX_IDENTITY_DIAGNOSTIC_LEN = 256
 
 @dataclass(slots=True)
-class _DeviceRegistrationOrder:
+class _DeviceRegistrationGate:
+    """The single entry point for every REGISTER that claims or refreshes a device.
+
+    First registrations, provisional promotions and refreshes of one device_id are
+    admitted one at a time. The admitted registration installs ownership and runs
+    its Push state update and REGISTERED acknowledgement while holding the gate, so
+    the next connection takes ownership only after that work has finished (#120).
+    ``latest`` keeps the newest admitted connection order, even after disconnect,
+    so an older socket can never claim the device afterwards.
+    """
+
     latest: int = -1
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
-    async def claim(self, order: int) -> bool:
-        # Wait for an admitted refresh to commit Push state and acknowledge it.
+    @contextlib.asynccontextmanager
+    async def admit(
+        self,
+        ws: web.WebSocketResponse,
+        device_id: str,
+        connection_order: int,
+        *,
+        refresh: bool,
+    ) -> AsyncIterator[bool]:
+        """Hold the gate and yield whether this registration may proceed.
+
+        A refresh is admitted only on the owning socket. A first registration is
+        admitted unless a newer connection has already been admitted.
+        """
         async with self.lock:
-            if order < self.latest:
-                return False
-            self.latest = order
-            return True
+            if refresh:
+                admitted = _owns_device(device_id, ws)
+            else:
+                admitted = connection_order >= self.latest
+                if admitted:
+                    self.latest = connection_order
+            yield admitted
 
 
 # Connected devices: device_id -> live connection and device state.
 devices: dict[str, dict] = {}
 _device_connection_order = count()
-_LAST_DEVICE_CONNECTION_ORDERS = web.AppKey("last_device_connection_orders", dict)
+_DEVICE_REGISTRATION_GATES = web.AppKey("device_registration_gates", dict)
 
 # One entry per live, not-yet-identified socket. This collection is intentionally
 # absent from every persistence path; its connection_id is live-connection scoped
@@ -2483,7 +2509,7 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
     ws = _websocket_response_factory(heartbeat=30)
     # Order sockets before the handshake can yield. REGISTER can arrive much later.
     connection_order = next(_device_connection_order)
-    last_connection_orders = request.app[_LAST_DEVICE_CONNECTION_ORDERS]
+    registration_gates = request.app[_DEVICE_REGISTRATION_GATES]
     await ws.prepare(request)
     log.info("Device WebSocket connected from %s", request.remote)
 
@@ -2544,12 +2570,17 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                                 "A registered socket cannot change its identity kind or device_id",
                             )
                             break
-                        async with last_connection_orders[device_id].lock:
-                            if not _owns_device(device_id, ws):
-                                continue
-                            await _complete_device_registration(
-                                ws, device_id, data, idempotent=True,
-                            )
+                        async with registration_gates[device_id].admit(
+                            ws, device_id, connection_order, refresh=True,
+                        ) as admitted:
+                            if admitted:
+                                await _complete_device_registration(
+                                    ws, device_id, data, idempotent=True,
+                                )
+                        if not admitted:
+                            log.info("Ignoring REGISTER refresh from superseded connection: %s",
+                                     device_id)
+                            continue
                         if _owns_device(device_id, ws):
                             entry = devices[device_id]
                             if entry.get("registration_ready") is True:
@@ -2591,78 +2622,82 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                         break
 
                     new_device_id = registration["device_id"]
-                    if not await last_connection_orders[new_device_id].claim(connection_order):
+                    async with registration_gates[new_device_id].admit(
+                        ws, new_device_id, connection_order, refresh=False,
+                    ) as admitted:
+                        if admitted:
+                            model = registration["model"]
+                            ip = registration["ip"]
+                            startup_app = registration["startup_app"]
+                            version_code = registration["version_code"]
+                            version_name = registration["version_name"]
+                            prev = device_registry.get(new_device_id, {})
+                            # The live entry is installed without yielding, including
+                            # provisional promotion: this is the only ownership handoff.
+                            promoted_from_provisional = provisional_connections.pop(ws, None) is not None
+                            device_id = new_device_id
+                            socket_identity_kind = kind
+                            push_state_status = parse_push_state_status(data.get("push_state"))
+                            if device_id in devices:
+                                _cancel_configuration_delivery(devices[device_id]["ws"])
+                            entry = {
+                                "ws": ws,
+                                "device_id": device_id,
+                                "identity_kind": kind,
+                                "registration_ready": False,
+                                "model": model,
+                                "ip": ip,
+                                "status": "registering",
+                                "startup_app": startup_app,
+                                "battery": prev.get("battery"),
+                                "version_code": version_code,
+                                "version_name": version_name,
+                                "push_state_status": push_state_status,
+                                "capabilities": registration["capabilities"],
+                                "wifi_state": None,
+                            }
+                            if _supports_configuration(entry):
+                                entry["configuration_state"] = prev.get("configuration_state")
+                            reports = _reported_device_state(data, entry)
+                            entry.update(reports)
+                            persisted_reports = {key: value for key, value in reports.items() if key != "current_wifi"}
+                            devices[device_id] = entry
+                            device_registry[device_id] = {
+                                **prev,
+                                "label": prev.get("label", ""),
+                                "retired": False,
+                                "model": model,
+                                "ip": ip,
+                                "last_seen": time.time(),
+                                "startup_app": startup_app,
+                                "battery": prev.get("battery"),
+                                "version_code": version_code,
+                                "version_name": version_name,
+                                "identity_kind": kind,
+                                "configuration_state": prev.get("configuration_state"),
+                                "wifi_state": prev.get("wifi_state"),
+                                **persisted_reports,
+                            }
+                            if not prev or prev.get("retired") or prev.get("identity_kind") != kind:
+                                save_registry()
+                            else:
+                                _schedule_telemetry_save()
+
+                            log.info(
+                                "%s device registered: %s (%s, client v%s)",
+                                kind.capitalize(), device_id, model,
+                                version_code if version_code is not None else "?",
+                            )
+                            await _complete_device_registration(
+                                ws, device_id, data, idempotent=False,
+                            )
+                    if not admitted:
                         log.info("Rejecting registration from superseded connection: %s", new_device_id)
                         await ws.close(
                             code=WSCloseCode.GOING_AWAY,
                             message=b"Superseded by a newer connection",
                         )
                         break
-                    model = registration["model"]
-                    ip = registration["ip"]
-                    startup_app = registration["startup_app"]
-                    version_code = registration["version_code"]
-                    version_name = registration["version_name"]
-                    prev = device_registry.get(new_device_id, {})
-                    # Claim ownership without yielding, including provisional promotion.
-                    # Keep the last owner's order even after the live entry is removed.
-                    promoted_from_provisional = provisional_connections.pop(ws, None) is not None
-                    device_id = new_device_id
-                    socket_identity_kind = kind
-                    push_state_status = parse_push_state_status(data.get("push_state"))
-                    if device_id in devices:
-                        _cancel_configuration_delivery(devices[device_id]["ws"])
-                    entry = {
-                        "ws": ws,
-                        "device_id": device_id,
-                        "identity_kind": kind,
-                        "registration_ready": False,
-                        "model": model,
-                        "ip": ip,
-                        "status": "registering",
-                        "startup_app": startup_app,
-                        "battery": prev.get("battery"),
-                        "version_code": version_code,
-                        "version_name": version_name,
-                        "push_state_status": push_state_status,
-                        "capabilities": registration["capabilities"],
-                        "wifi_state": None,
-                    }
-                    if _supports_configuration(entry):
-                        entry["configuration_state"] = prev.get("configuration_state")
-                    reports = _reported_device_state(data, entry)
-                    entry.update(reports)
-                    persisted_reports = {key: value for key, value in reports.items() if key != "current_wifi"}
-                    devices[device_id] = entry
-                    device_registry[device_id] = {
-                        **prev,
-                        "label": prev.get("label", ""),
-                        "retired": False,
-                        "model": model,
-                        "ip": ip,
-                        "last_seen": time.time(),
-                        "startup_app": startup_app,
-                        "battery": prev.get("battery"),
-                        "version_code": version_code,
-                        "version_name": version_name,
-                        "identity_kind": kind,
-                        "configuration_state": prev.get("configuration_state"),
-                        "wifi_state": prev.get("wifi_state"),
-                        **persisted_reports,
-                    }
-                    if not prev or prev.get("retired") or prev.get("identity_kind") != kind:
-                        save_registry()
-                    else:
-                        _schedule_telemetry_save()
-
-                    log.info(
-                        "%s device registered: %s (%s, client v%s)",
-                        kind.capitalize(), device_id, model,
-                        version_code if version_code is not None else "?",
-                    )
-                    await _complete_device_registration(
-                        ws, device_id, data, idempotent=False,
-                    )
                     if not _owns_device(device_id, ws):
                         continue
                     devices[device_id]["status"] = "online"
@@ -4426,7 +4461,7 @@ def create_app() -> web.Application:
     app[_ADMIN_HOSTS] = _configured_admin_hosts()
     app[_LOGGED_REJECTED_HOSTS] = set()
     app[_CONFIGURATION_PUBLICATIONS] = set()
-    app[_LAST_DEVICE_CONNECTION_ORDERS] = defaultdict(_DeviceRegistrationOrder)
+    app[_DEVICE_REGISTRATION_GATES] = defaultdict(_DeviceRegistrationGate)
     app.cleanup_ctx.append(_map_staging_cleanup)
     app.on_cleanup.append(_stop_configuration_publications)
     app.on_cleanup.append(_flush_telemetry)
