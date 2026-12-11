@@ -23,6 +23,7 @@ import tempfile
 import time
 import uuid
 import zipfile
+from collections import defaultdict
 from collections.abc import Awaitable
 from dataclasses import dataclass, field, replace
 from ipaddress import ip_address
@@ -210,6 +211,20 @@ MAX_DEVICE_MODEL_LEN = 128
 MAX_DEVICE_IP_LEN = 64
 MAX_VERSION_NAME_LEN = 64
 MAX_IDENTITY_DIAGNOSTIC_LEN = 256
+
+@dataclass(slots=True)
+class _DeviceRegistrationOrder:
+    latest: int = -1
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def claim(self, order: int) -> bool:
+        # Wait for an admitted refresh to commit Push state and acknowledge it.
+        async with self.lock:
+            if order < self.latest:
+                return False
+            self.latest = order
+            return True
+
 
 # Connected devices: device_id -> live connection and device state.
 devices: dict[str, dict] = {}
@@ -2529,12 +2544,12 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                                 "A registered socket cannot change its identity kind or device_id",
                             )
                             break
-                        await _complete_device_registration(
-                            ws,
-                            device_id,
-                            data,
-                            idempotent=True,
-                        )
+                        async with last_connection_orders[device_id].lock:
+                            if not _owns_device(device_id, ws):
+                                continue
+                            await _complete_device_registration(
+                                ws, device_id, data, idempotent=True,
+                            )
                         if _owns_device(device_id, ws):
                             entry = devices[device_id]
                             if entry.get("registration_ready") is True:
@@ -2576,7 +2591,7 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                         break
 
                     new_device_id = registration["device_id"]
-                    if connection_order < last_connection_orders.get(new_device_id, -1):
+                    if not await last_connection_orders[new_device_id].claim(connection_order):
                         log.info("Rejecting registration from superseded connection: %s", new_device_id)
                         await ws.close(
                             code=WSCloseCode.GOING_AWAY,
@@ -2618,7 +2633,6 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                     reports = _reported_device_state(data, entry)
                     entry.update(reports)
                     persisted_reports = {key: value for key, value in reports.items() if key != "current_wifi"}
-                    last_connection_orders[device_id] = connection_order
                     devices[device_id] = entry
                     device_registry[device_id] = {
                         **prev,
@@ -4412,7 +4426,7 @@ def create_app() -> web.Application:
     app[_ADMIN_HOSTS] = _configured_admin_hosts()
     app[_LOGGED_REJECTED_HOSTS] = set()
     app[_CONFIGURATION_PUBLICATIONS] = set()
-    app[_LAST_DEVICE_CONNECTION_ORDERS] = {}
+    app[_LAST_DEVICE_CONNECTION_ORDERS] = defaultdict(_DeviceRegistrationOrder)
     app.cleanup_ctx.append(_map_staging_cleanup)
     app.on_cleanup.append(_stop_configuration_publications)
     app.on_cleanup.append(_flush_telemetry)

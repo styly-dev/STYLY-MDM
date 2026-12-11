@@ -1930,8 +1930,10 @@ carry the same `device_id`. The server orders sockets when their WebSocket handl
 start and keeps the latest owner's order for each device in memory, including after
 disconnect. When an older socket attempts its first registration or provisional
 promotion for that device, the server closes the socket with code 1001 (issue #120).
-The check and ownership update run without yielding. Registration refreshes on the
-owning socket keep their existing session, and later connections can take ownership.
+A replacement waits for an in-progress registration refresh on that device to
+finish its Push state update and acknowledgement. The server then compares the
+connection order and installs the new owner without yielding. A refresh from a
+superseded socket is ignored; a refresh on the current socket keeps its session.
 
 `devices[device_id]["ws"]` is the connection that receives commands. Once a socket
 has registered, `device_ws_handler` uses `_owns_device()` to guard:

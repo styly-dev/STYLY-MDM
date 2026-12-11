@@ -26,6 +26,8 @@ import pytest
 from aiohttp.test_utils import TestServer
 
 from styly_mdm import server
+from styly_mdm.push_jobs import ProtocolMode, canonicalize_create_request
+from push_test_helpers import push_request
 from ws_test_helpers import (
     device_row_matches,
     receive_device_list as _recv_device_list,
@@ -596,3 +598,82 @@ def test_e2e_stale_teardown_does_not_free_the_live_transfer_slot(tmp_path):
             await ts.close()
 
     asyncio.run(body())
+
+
+@pytest.mark.asyncio
+async def test_replacement_waits_for_owners_push_refresh(tmp_path, monkeypatch):
+    server._apply_data_dir(str(tmp_path))
+    app = server.create_app()
+    runtime = app["push_runtime"]
+    device_id = "64b19041-0b8c-4ef4-82fd-000000000000"
+    registration = {
+        "type": "REGISTER", "identity_scheme": server.IDENTITY_SCHEME,
+        "device_id": device_id, "push_state": {"status": "unavailable"},
+        "process_instance_id": "252e30d0-82bb-4982-94dd-9e46b23b6ded",
+    }
+    async with TestServer(app) as ts, aiohttp.ClientSession() as client:
+        url = ts.make_url("/ws/device")
+        async with client.ws_connect(url) as old, client.ws_connect(url) as new:
+            await old.send_json(registration)
+            first_ack = await _recv_type(old, "REGISTERED")
+            old_owner = server.devices[device_id]["ws"]
+            _, job = await runtime.store.create_job(
+                canonicalize_create_request(push_request(device_id)),
+                {device_id: (ProtocolMode.JOB_V1, {"push_job_id_v1"})}, 60_000,
+            )
+            refresh_started = asyncio.Event()
+            replacement_received = asyncio.Event()
+            finish_refresh = asyncio.Event()
+            ack_owners = []
+            send_text = old_owner.send_current_text
+
+            async def observe_write(resolve, **kwargs):
+                def capture_owner():
+                    text = resolve()
+                    if text and json.loads(text)["type"] == "REGISTERED":
+                        ack_owners.append(server.devices[device_id]["ws"])
+                    return text
+                return await send_text(capture_owner, **kwargs)
+
+            monkeypatch.setattr(old_owner, "send_current_text", observe_write)
+            add_fence = runtime.manager.add_opaque_fence
+            parse = server._parse_registration
+
+            async def pause_fence(*args, **kwargs):
+                refresh_started.set()
+                await finish_refresh.wait()
+                return await add_fence(*args, **kwargs)
+
+            def observe_registration(data, remote):
+                if data.get("model") == "replacement":
+                    replacement_received.set()
+                return parse(data, remote)
+
+            monkeypatch.setattr(runtime.manager, "add_opaque_fence", pause_fence)
+            monkeypatch.setattr(server, "_parse_registration", observe_registration)
+            # Recovering Push state reports unknown active work. The old owner's
+            # report must be committed and acknowledged before the handoff.
+            await old.send_json({
+                **registration, "push_state": {"status": "available"},
+                "push_runtime": {"active": {"job_id": "unknown", "attempt": 1,
+                                            "phase": "downloading"}},
+            })
+            try:
+                await asyncio.wait_for(refresh_started.wait(), 2)
+                await new.send_json({**registration, "model": "replacement"})
+                await asyncio.wait_for(replacement_received.wait(), 2)
+                assert server.devices[device_id]["ws"] is old_owner
+            finally:
+                finish_refresh.set()
+
+            assert await _recv_type(old, "REGISTERED") == first_ack
+            new_ack = await _recv_type(new, "REGISTERED")
+            assert new_ack["session_id"] != first_ack["session_id"]
+            assert server.devices[device_id]["ws"] is runtime.sessions[device_id].ws
+            assert server.devices[device_id]["ws"] is not old_owner
+            assert server.devices[device_id]["push_state_status"] == "unavailable"
+            assert ack_owners == [old_owner]
+            updated = await runtime.manager.get_snapshot(job["job_id"])
+            assert updated["devices"][device_id]["device_fence"] is not None
+            assert updated["revision"] > job["revision"]
+            assert runtime.publication_revisions[job["job_id"]] == updated["revision"]
