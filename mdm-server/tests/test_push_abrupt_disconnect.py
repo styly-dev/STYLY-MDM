@@ -29,7 +29,7 @@ async def test_disconnect_retires_session_and_allows_offline_cancel(graceful):
         await device.send_json({
             "type": "REGISTER", "identity_scheme": server.IDENTITY_SCHEME,
             "device_id": device_id, "model": "disconnect-test",
-            "capabilities": ["push_job_id_v1", "push_resume_v1"],
+            "capabilities": ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"],
             "process_instance_id": str(uuid.uuid4()),
             "push_state": {"status": "available"}, "push_runtime": {"active": None},
         })

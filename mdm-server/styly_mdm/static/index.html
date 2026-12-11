@@ -1922,7 +1922,7 @@
         }
         if (st.status === 'queued') return '<span class="ins-queued">◦ Waiting…</span>';
         if (st.status === 'transferring') return '<span class="ins-transferring"><span class="spinner">⟳</span> Transferring…</span>';
-        if (st.status === 'validating') return '<span class="ins-installing" title="Checking artifact integrity and extracting the bundle"><span class="spinner">⟳</span> Validating…</span>';
+        if (st.status === 'validating') return '<span class="ins-installing" title="Checking files before placement"><span class="spinner">⟳</span> Validating…</span>';
         if (st.status === 'applying') return '<span class="ins-installing"><span class="spinner">⟳</span> ' + esc(verb) + 'ing…</span>';
         if (st.status === 'success') return '<span class="ins-success">✓ ' + esc(verb.toLowerCase()) + 'ed</span>' + (st.note ? ' <span class="ins-none">' + esc(st.note) + '</span>' : '');
         return '<span class="ins-fail" title="' + esc(st.detail || '') + '">✗ failed</span>' + (st.detail ? ' <span class="ins-none">' + esc(st.detail) + '</span>' : '');
@@ -2334,6 +2334,7 @@
         let operationKey = null;
         let operationRequestId = null;
         let operationTargets = null;
+        let confirmedOperationKey = null;
 
         function selectionFiles() {
           if (folderInput.files.length) return Array.from(folderInput.files);
@@ -2360,6 +2361,7 @@
           selectionRevision += 1;
           resetOperationIdentity();
           if (confirmEl) confirmEl.checked = false;
+          confirmedOperationKey = null;
           nameEl.textContent = cfg.emptyLabel;
           updateButtons();
         }
@@ -2397,6 +2399,10 @@
 
         function syncOperationIdentity(operation) {
           const nextKey = operation ? operation.key : null;
+          if (confirmEl && confirmEl.checked && nextKey !== confirmedOperationKey) {
+            confirmEl.checked = false;
+            confirmedOperationKey = null;
+          }
           if (nextKey === operationKey) return;
           resetOperationIdentity();
           if (operation) {
@@ -2414,7 +2420,11 @@
             else addLog('No online devices selected to ' + cfg.verb.toLowerCase() + ' files', 'warn');
             return Promise.resolve(false);
           }
-          if (confirmEl && !confirmEl.checked) { addLog('Confirm the delete warning before syncing', 'warn'); return; }
+          if (confirmEl && !confirmEl.checked) {
+            updateButtons();
+            addLog('Confirm the delete warning before syncing', 'warn');
+            return Promise.resolve(false);
+          }
           operation.requestId = operationRequestId;
           if (pendingRequestIds.has(operation.requestId)) return Promise.resolve(false);
           if (!operationTargets || !operationTargets.length) {
@@ -2447,7 +2457,7 @@
               if (error.retryWithNewRequestId) {
                 resetOperationIdentity();
               }
-              nameEl.textContent = cfg.verb + ' failed; selection retained for retry';
+              nameEl.textContent = cfg.verb + ' failed. Selection retained. ' + error.message;
               addLog(cfg.verb + ' files failed: ' + error.message, 'fail');
             }
             return false;
@@ -2478,7 +2488,11 @@
         if (fileInput) onPick(fileInput, folderInput);
         onPick(folderInput, fileInput);
         destEl.addEventListener('input', updateButtons);
-        if (confirmEl) confirmEl.addEventListener('change', updateButtons);
+        if (confirmEl) confirmEl.addEventListener('change', function () {
+          const operation = currentOperation();
+          confirmedOperationKey = confirmEl.checked && operation ? operation.key : null;
+          updateButtons();
+        });
         btn.addEventListener('click', send);
 
         return { refreshButton: refreshButton, send: send, reset: reset };

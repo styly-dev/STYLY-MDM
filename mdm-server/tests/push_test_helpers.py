@@ -19,7 +19,7 @@ from styly_mdm.push_transfer_leases import PushTransferLeases
 from styly_mdm.transfer_registry import TransferRegistry
 
 
-CAPS = frozenset({'push_job_id_v1', 'push_resume_v1'})
+CAPS = frozenset({'push_job_id_v1', 'push_resume_v1', 'push_manifest_v1'})
 
 
 @pytest.fixture

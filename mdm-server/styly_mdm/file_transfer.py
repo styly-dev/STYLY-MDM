@@ -38,6 +38,7 @@ async def stream_file(
     sha256: str,
     *,
     cache_control: str,
+    content_type: str = "application/zip",
     on_progress: Callable[[int], None] | None = None,
     write_timeout_seconds: float | None = None,
 ) -> web.StreamResponse:
@@ -47,7 +48,7 @@ async def stream_file(
         "ETag": etag,
         "Accept-Ranges": "bytes",
         "Cache-Control": cache_control,
-        "Content-Type": "application/zip",
+        "Content-Type": content_type,
     }
     if not if_match_satisfied(request.headers.get("If-Match"), etag):
         headers["Content-Length"] = "0"

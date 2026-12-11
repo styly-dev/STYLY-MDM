@@ -10,7 +10,7 @@ from styly_mdm.push_job_store import PushJobStore, StoreConflict
 from styly_mdm.push_jobs import ProtocolMode, canonicalize_create_request
 from styly_mdm.push_runtime import PushRuntime
 
-CAPS = ['push_job_id_v1', 'push_resume_v1']
+CAPS = ['push_job_id_v1', 'push_resume_v1', 'push_manifest_v1']
 
 
 @pytest.fixture

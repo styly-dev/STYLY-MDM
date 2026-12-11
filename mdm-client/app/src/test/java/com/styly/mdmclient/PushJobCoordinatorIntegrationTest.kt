@@ -808,7 +808,7 @@ class PushJobCoordinatorIntegrationTest {
             await { harness.cleanupCalls.get() == 1 && !partial.exists() }
 
             assertEquals("available", registration.getJSONObject("push_state").getString("status"))
-            assertEquals(2, registration.getJSONArray("capabilities").length())
+            assertEquals(3, registration.getJSONArray("capabilities").length())
             assertTrue(registration.getJSONObject("push_runtime").isNull("active"))
             assertEquals(null, harness.durableState.get().active)
             assertEquals(listOf(existingReceipt), harness.durableState.get().pendingResults)

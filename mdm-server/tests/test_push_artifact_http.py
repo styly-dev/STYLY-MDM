@@ -166,7 +166,8 @@ async def test_artifact_http_range_reconnect_replaces_busy_lease(artifact_runtim
     stopped = asyncio.Event()
     calls = 0
 
-    async def blocked_serve(request, _token):
+    async def blocked_serve(request, _token, *, manifest=False):
+        assert not manifest
         nonlocal calls
         if request.method == "HEAD":
             return web.Response(headers={"Content-Length": str(len(payload))})
@@ -234,7 +235,8 @@ async def test_offline_cancel_revokes_http_lease_before_next_request(operator_ru
         started = asyncio.Event()
         stopped = asyncio.Event()
 
-        async def blocked_stream(_request, _token):
+        async def blocked_stream(_request, _token, *, manifest=False):
+            assert not manifest
             started.set()
             try:
                 await asyncio.Future()
@@ -453,3 +455,37 @@ async def test_artifact_http_rejects_bytes_with_wrong_size(artifact_runtime):
             response = await asyncio.wait_for(client.get(url), timeout=2)
             # Never declare a Content-Length the truncated file cannot fill.
             assert response.status == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", [2**31, 2**32])
+async def test_manifest_data_range_crosses_large_byte_offsets(artifact_runtime, boundary):
+    runtime, _, _, _ = artifact_runtime
+    artifact_id = str(uuid.uuid4())
+    directory = runtime.artifacts.artifact_root / artifact_id
+    directory.mkdir()
+    trailer = b"ABCD"
+    with (directory / "data").open("wb") as data:
+        data.seek(boundary - 1)
+        data.write(trailer)
+    total = boundary - 1 + len(trailer)
+    # The handler reads the immutable manifest identity from the published row.
+    digest = "f" * 64
+    await runtime.store._call(lambda conn: conn.execute(
+        "INSERT INTO push_artifacts(artifact_id, storage_name, display_filename, byte_size, "
+        "sha256, entry_count, created_at, artifact_format) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (artifact_id, artifact_id, "data.bin", total, digest, 1, now_ms(), "push_manifest_v1"),
+    ))
+    key = TransferKey("push", "D1", "job", 1)
+    token = runtime.leases.issue(key, artifact_id).token
+    async with _artifact_server(runtime) as server, aiohttp.ClientSession() as client:
+        url = server.make_url(f"/artifacts/{artifact_id}?lease={token}")
+        for delta in (-1, 0, 1):
+            offset = boundary + delta
+            async with client.get(url, headers={
+                "Range": f"bytes={offset}-", "If-Match": f'"{digest}"',
+            }) as response:
+                assert response.status == 206
+                assert response.headers["ETag"] == f'"{digest}"'
+                assert response.headers["Content-Range"] == f"bytes {offset}-{total - 1}/{total}"
+                assert await response.read() == trailer[delta + 1:]

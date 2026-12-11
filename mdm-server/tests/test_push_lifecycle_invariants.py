@@ -211,7 +211,7 @@ async def test_registration_flushes_pending_disconnect_before_accepting_active_p
 
 @pytest.mark.asyncio
 async def test_shutdown_cancels_disconnect_retry_task(tmp_path, monkeypatch):
-    runtime = PushRuntime(types.SimpleNamespace(ADMIN_SEND_TIMEOUT=1), tmp_path)
+    runtime = PushRuntime(types.SimpleNamespace(ADMIN_SEND_TIMEOUT=1, MAX_BUNDLE_SIZE=2**31, MAX_BUNDLE_ENTRIES=5000), tmp_path)
     monkeypatch.setattr(push_runtime, "_BACKGROUND_LOOP_RETRY_DELAY", 30)
     entered = asyncio.Event()
     calls = 0
@@ -449,7 +449,7 @@ async def test_slow_artifact_gc_does_not_delay_reconciliation_deadline(
 async def test_shutdown_waits_for_artifact_gc_thread_before_closing_store(
     tmp_path, monkeypatch
 ):
-    runtime = PushRuntime(types.SimpleNamespace(ADMIN_SEND_TIMEOUT=1), tmp_path)
+    runtime = PushRuntime(types.SimpleNamespace(ADMIN_SEND_TIMEOUT=1, MAX_BUNDLE_SIZE=2**31, MAX_BUNDLE_ENTRIES=5000), tmp_path)
     runtime.artifact_gc_interval = 0
     gc_started = threading.Event()
     release_gc = threading.Event()

@@ -21,6 +21,7 @@ from .push_transfer_leases import (
 )
 from .push_jobs import (
     ACTIVE_DEVICE_STATES,
+    CAP_PUSH_MANIFEST_V1,
     PUSH_JOB_CAPABILITIES,
     DeviceState,
     ProtocolMode,
@@ -277,7 +278,8 @@ class PushScheduler:
                     device_id,
                     {DeviceState.WAITING_TRANSFER},
                     "capability_changed_before_dispatch",
-                    "Live session no longer supports push_job_id_v1 and push_resume_v1",
+                    "Live session no longer supports push_job_id_v1, push_resume_v1, "
+                    "and push_manifest_v1",
                 )
                 return
 
@@ -336,7 +338,13 @@ class PushScheduler:
                         return
                     artifact = snapshot["artifact"]
                     assert artifact is not None
-                    lease = self.leases.issue(key, artifact["artifact_id"])
+                    lease = self.leases.issue(
+                        key,
+                        artifact["artifact_id"],
+                        wait_for_manifest=(
+                            artifact.get("artifact_format") == CAP_PUSH_MANIFEST_V1
+                        ),
+                    )
                     command = self._command(
                         snapshot,
                         device_id,
@@ -404,7 +412,12 @@ class PushScheduler:
         while not future.done():
             if not self.leases.is_current(lease):
                 return True
-            remaining = TRANSFER_IDLE_SECONDS - (time.monotonic() - lease.last_progress)
+            if lease.wait_for_manifest and not lease.manifest_ready:
+                remaining = self.reconciliation_timeout - (
+                    time.monotonic() - self.leases.preparation_started_at(lease)
+                )
+            else:
+                remaining = TRANSFER_IDLE_SECONDS - (time.monotonic() - lease.last_progress)
             if remaining <= 0:
                 return True
             timeout = min(remaining, _TRANSFER_IDLE_POLL_INTERVAL)
@@ -414,8 +427,9 @@ class PushScheduler:
                 continue
         return False
 
-    @staticmethod
-    def _transfer_is_stalled(lease: PushTransferLease) -> bool:
+    def _transfer_is_stalled(self, lease: PushTransferLease) -> bool:
+        if lease.wait_for_manifest and not lease.manifest_ready:
+            return time.monotonic() - self.leases.preparation_started_at(lease) >= self.reconciliation_timeout
         return time.monotonic() - lease.last_progress >= TRANSFER_IDLE_SECONDS
 
     async def _expire_stalled_transfer(
@@ -903,19 +917,22 @@ class PushScheduler:
     ) -> dict[str, Any]:
         artifact = snapshot["artifact"]
         assert artifact is not None
-        artifact_url = urljoin(http_base.rstrip("/") + "/", artifact["url"].lstrip("/"))
-        parts = urlsplit(artifact_url)
-        query = parse_qsl(parts.query, keep_blank_values=True)
-        query.append(("lease", lease_token))
-        artifact_url = urlunsplit(
-            (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
-        )
+        def leased_url(relative_url: str) -> str:
+            absolute = urljoin(http_base.rstrip("/") + "/", relative_url.lstrip("/"))
+            parts = urlsplit(absolute)
+            query = parse_qsl(parts.query, keep_blank_values=True)
+            query.append(("lease", lease_token))
+            return urlunsplit(
+                (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+            )
+
+        artifact_url = leased_url(artifact["url"])
         device = snapshot["devices"][device_id]
         assignment_revision = device.get("dispatch_revision")
         assert (
             type(assignment_revision) is int and assignment_revision > 0
         ), "dispatch_revision must be a positive integer"
-        return {
+        command = {
             "type": "EXECUTE_PUSH_FILES",
             "bundle_filename": artifact["display_filename"],
             "dest_path": snapshot["dest_path"],
@@ -928,9 +945,17 @@ class PushScheduler:
             "artifact_id": artifact["artifact_id"],
             "artifact_url": artifact_url,
             "artifact_size": artifact["byte_size"],
-            "artifact_sha256": artifact["sha256"],
             "artifact_etag": artifact["etag"],
         }
+        if artifact.get("artifact_format") == CAP_PUSH_MANIFEST_V1:
+            command["artifact_format"] = CAP_PUSH_MANIFEST_V1
+            command["manifest_sha256"] = artifact["sha256"]
+            command["manifest_url"] = leased_url(
+                f"/artifacts/{artifact['artifact_id']}/manifest"
+            )
+        else:
+            command["artifact_sha256"] = artifact["sha256"]
+        return command
 
     async def send_reconcile(
         self, session: LiveSession, snapshot: dict[str, Any], device_id: str

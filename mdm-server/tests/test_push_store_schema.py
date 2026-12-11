@@ -58,6 +58,26 @@ def _downgrade_to_schema_one(path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_schema_three_zip_artifact_survives_manifest_upgrade(tmp_path):
+    path = tmp_path / 'push_jobs.sqlite3'
+    store = PushJobStore(path)
+    job = await _ready_job(PushJobManager(store), tmp_path, {'D1': 'failed'})
+    store.close()
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE push_artifacts DROP COLUMN artifact_format")
+        conn.execute("UPDATE server_metadata SET value='3' WHERE key='schema_version'")
+
+    upgraded = PushJobStore(path)
+    try:
+        snapshot = await upgraded.get_snapshot(job['job_id'])
+        assert snapshot['artifact']['artifact_format'] == 'zip'
+        assert snapshot['artifact']['artifact_id'] == job['artifact']['artifact_id']
+        assert upgraded.backup_path(3).is_file()
+    finally:
+        upgraded.close()
+
+
+@pytest.mark.asyncio
 async def test_schema_one_upgrade_writes_restorable_backup_first(tmp_path):
     path = tmp_path / 'push_jobs.sqlite3'
     store = PushJobStore(path)
@@ -87,7 +107,7 @@ async def test_schema_one_upgrade_writes_restorable_backup_first(tmp_path):
     with sqlite3.connect(path) as conn:
         assert conn.execute(
             "SELECT value FROM server_metadata WHERE key='schema_version'"
-        ).fetchone()[0] == '3'
+        ).fetchone()[0] == str(PushJobStore.SCHEMA_VERSION)
 
 
 def test_new_or_current_database_writes_no_backup(tmp_path):

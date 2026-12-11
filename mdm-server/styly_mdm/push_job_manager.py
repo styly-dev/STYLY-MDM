@@ -10,6 +10,7 @@ commit, matching the Issue #91 design.
 from __future__ import annotations
 
 import json
+import hashlib
 import sqlite3
 import uuid
 from collections.abc import Iterable, Mapping
@@ -271,15 +272,46 @@ class PushJobManager:
         if root is None:
             return False
         try:
+            artifact_format = artifact["artifact_format"] if "artifact_format" in artifact.keys() else "zip"
             storage_name = artifact["storage_name"]
             path = root / storage_name
+            if (
+                Path(storage_name).name != storage_name
+                or path.is_symlink()
+                or path.resolve().parent != root.resolve()
+            ):
+                return False
+            if artifact_format == "push_manifest_v1":
+                blob_path = path / "data"
+                manifest_path = path / "manifest.json"
+                if not path.is_dir() or not blob_path.is_file():
+                    return False
+                if blob_path.is_symlink() or manifest_path.is_symlink():
+                    return False
+                if (
+                    blob_path.resolve().parent != path.resolve()
+                    or manifest_path.resolve().parent != path.resolve()
+                ):
+                    return False
+                if blob_path.stat().st_size != artifact["byte_size"]:
+                    return False
+                manifest = manifest_path.read_bytes()
+                if hashlib.sha256(manifest).hexdigest() != artifact["sha256"]:
+                    return False
+                value = json.loads(manifest)
+                files = value.get("files") if isinstance(value, dict) else None
+                return (
+                    value.get("version") == 1
+                    and isinstance(files, list)
+                    and len(files) == artifact["entry_count"]
+                    and sum(item["size"] for item in files) == artifact["byte_size"]
+                )
             return (
-                Path(storage_name).name == storage_name
-                and path.resolve().parent == root.resolve()
+                artifact_format == "zip"
                 and path.is_file()
                 and path.stat().st_size == artifact["byte_size"]
             )
-        except (OSError, ValueError, RuntimeError):
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, json.JSONDecodeError):
             return False
 
     async def retry_failed(
@@ -1101,7 +1133,8 @@ class PushJobManager:
                     SELECT d.*, j.state AS job_state, j.dest_path,
                            j.dispatch_enabled, j.dispatch_paused_reason,
                            j.artifact_id AS job_artifact_id,
-                           a.byte_size, a.storage_name, a.retention_state
+                           a.byte_size, a.storage_name, a.retention_state,
+                           a.artifact_format, a.sha256, a.entry_count
                     FROM push_job_devices d
                     JOIN push_jobs j ON j.job_id=d.job_id
                     LEFT JOIN push_artifacts a ON a.artifact_id=j.artifact_id
@@ -1965,8 +1998,9 @@ class PushJobManager:
     def orphan_artifacts_sync(self, artifact_root: Path) -> list[str]:
         """Return canonical publication files that no artifact row owns.
 
-        Only UUIDv4 ``.zip`` names produced by this lifecycle are considered. Unknown
-        files remain for the general stale-file policy rather than being guessed at.
+        Only UUIDv4 ZIP files and manifest artifact directories produced by this
+        lifecycle are considered. Unknown paths remain for the general stale-file
+        policy rather than being guessed at.
         """
 
         referenced = self.store._call_sync(
@@ -1977,10 +2011,14 @@ class PushJobManager:
         )
         result: list[str] = []
         for path in artifact_root.iterdir() if artifact_root.exists() else ():
-            if not path.is_file() or path.suffix.lower() != ".zip":
+            pending = path.name.startswith(".") and path.name.endswith(".pending")
+            if not (path.is_dir() or (path.is_file() and path.suffix.lower() == ".zip")):
                 continue
             try:
-                parsed = uuid.UUID(path.stem)
+                identity = path.name[1:-len(".pending")] if pending else (
+                    path.stem if path.is_file() else path.name
+                )
+                parsed = uuid.UUID(identity)
             except ValueError:
                 continue
             if parsed.version == 4 and path.name not in referenced:
@@ -1998,7 +2036,7 @@ class PushJobManager:
         def op(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             rows = conn.execute(
                 """
-                SELECT j.job_id, j.state, a.storage_name
+                SELECT j.job_id, j.state, a.*
                 FROM push_jobs j
                 JOIN push_artifacts a ON a.artifact_id=j.artifact_id
                 WHERE j.state IN ('ready','running','reconciling')
@@ -2007,7 +2045,7 @@ class PushJobManager:
             missing = [
                 row
                 for row in rows
-                if not (root / row["storage_name"]).is_file()
+                if not self._artifact_file_available(dict(row), root)
             ]
             if not missing:
                 return []

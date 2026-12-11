@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import queue
+import shutil
 import sqlite3
 import threading
 import time
@@ -182,11 +183,9 @@ class _DbWorker:
 
 
 class PushJobStore:
-    # Version 3 (Issue #94) adds the immutable per-device dispatch revision,
-    # durable cancellation intent, and the retry-job link. Version 2 was never
-    # released. Version 1 databases are upgraded in place without rewriting rows,
-    # after a backup copy is written next to the database.
-    SCHEMA_VERSION = 3
+    # Version 4 records whether an immutable artifact is a legacy ZIP or the
+    # manifest and single-blob format. Older artifact rows remain ZIPs.
+    SCHEMA_VERSION = 4
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -283,6 +282,7 @@ class PushJobStore:
                 byte_size INTEGER NOT NULL,
                 sha256 TEXT NOT NULL,
                 entry_count INTEGER NOT NULL,
+                artifact_format TEXT NOT NULL DEFAULT 'zip',
                 created_at INTEGER NOT NULL,
                 retention_state TEXT NOT NULL DEFAULT 'retained'
             )
@@ -393,6 +393,7 @@ class PushJobStore:
                 ("push_jobs", ("retry_of_job_id", "TEXT")),
                 ("push_job_devices", ("dispatch_revision", "INTEGER")),
                 ("push_job_devices", ("cancel_requested_at", "INTEGER")),
+                ("push_artifacts", ("artifact_format", "TEXT NOT NULL DEFAULT 'zip'")),
             ):
                 existing = {
                     row["name"]
@@ -649,6 +650,7 @@ class PushJobStore:
         job = conn.execute(
             """
             SELECT j.*, a.storage_name, a.display_filename, a.byte_size, a.sha256,
+                   a.artifact_format,
                    a.entry_count, a.created_at AS artifact_created_at,
                    a.retention_state AS artifact_retention_state
             FROM push_jobs j
@@ -779,6 +781,7 @@ class PushJobStore:
                 "byte_size": job["byte_size"],
                 "sha256": job["sha256"],
                 "etag": strong_etag(job["sha256"]),
+                "artifact_format": job["artifact_format"] or "zip",
                 "entry_count": job["entry_count"],
                 "created_at": job["artifact_created_at"],
             }
@@ -955,21 +958,30 @@ class PushJobStore:
         )
 
     async def publish_artifact(self, job_id: str, artifact: Mapping[str, Any]) -> dict[str, Any]:
+        artifact_format = artifact.get("artifact_format", "zip")
+        if artifact_format not in {"zip", "push_manifest_v1"}:
+            raise ValueError("unsupported Push artifact format")
+
         def op(conn: sqlite3.Connection) -> dict[str, Any]:
             self._begin(conn)
             try:
                 row = conn.execute("SELECT state FROM push_jobs WHERE job_id=?", (job_id,)).fetchone()
                 if row is None:
                     raise StoreNotFound(job_id)
-                if row["state"] != JobState.PACKAGING.value:
-                    raise StoreConflict(f"job is {row['state']}, not packaging")
+                expected_state = (
+                    JobState.PACKAGING.value
+                    if artifact_format == "zip"
+                    else JobState.UPLOADING.value
+                )
+                if row["state"] != expected_state:
+                    raise StoreConflict(f"job is {row['state']}, not {expected_state}")
                 timestamp = now_ms()
                 conn.execute(
                     """
                     INSERT INTO push_artifacts(
                         artifact_id, storage_name, display_filename, byte_size,
-                        sha256, entry_count, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        sha256, entry_count, artifact_format, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         artifact["artifact_id"],
@@ -978,15 +990,24 @@ class PushJobStore:
                         artifact["byte_size"],
                         artifact["sha256"],
                         artifact["entry_count"],
+                        artifact_format,
                         timestamp,
                     ),
                 )
                 conn.execute(
                     """
                     UPDATE push_jobs SET state='ready', artifact_id=?, ready_at=?,
+                        actual_file_count=CASE WHEN ?='push_manifest_v1'
+                            THEN ? ELSE actual_file_count END,
+                        actual_total_bytes=CASE WHEN ?='push_manifest_v1'
+                            THEN ? ELSE actual_total_bytes END,
+                        packaging_started_at=CASE WHEN ?='zip' THEN packaging_started_at ELSE NULL END,
                         revision=revision+1, updated_at=? WHERE job_id=?
                     """,
-                    (artifact["artifact_id"], timestamp, timestamp, job_id),
+                    (artifact["artifact_id"], timestamp,
+                     artifact_format, artifact["entry_count"],
+                     artifact_format, artifact["byte_size"],
+                     artifact_format, timestamp, job_id),
                 )
                 snapshot = self._snapshot(conn, job_id)
                 self._commit(conn)
@@ -1505,7 +1526,10 @@ class PushJobStore:
             if path.parent != root:
                 continue
             try:
-                path.unlink()
+                if path.is_dir():
+                    shutil.rmtree(path)
+                else:
+                    path.unlink()
             except FileNotFoundError:
                 continue
             except OSError:

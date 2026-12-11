@@ -25,6 +25,635 @@ class PushFilesWorkerTest {
     val tmp = TemporaryFolder()
 
     @Test
+    fun `manifest dispatch through the worker verifies places and prunes only after apply permission`() {
+        val content = "replacement".toByteArray()
+        val manifest = JSONObject().put("version", 1)
+            .put("files", org.json.JSONArray().put(
+                JSONObject().put("path", "dir/video").put("size", content.size).put("sha256", sha256(content)),
+            )).toString().toByteArray()
+        val hash = sha256(manifest)
+        fun body(bytes: ByteArray) = response(
+            "HTTP/1.1 200 OK\r\nContent-Length: ${bytes.size}\r\nETag: \"$hash\"", bytes,
+        )
+        val destination = tmp.newFolder("existing-destination")
+        val target = File(destination, "dir/video").apply {
+            parentFile!!.mkdirs()
+            writeText("old")
+        }
+        val extra = File(destination, "extra").apply { writeText("preserve through verification") }
+        TestHttpServer(listOf(body(manifest), body(content))).use { server ->
+            val command = command(server.url, content.size.toLong()).copy(
+                artifactFormat = PushProtocol.CAP_PUSH_MANIFEST_V1,
+                artifactSha256 = null, artifactEtag = "\"$hash\"",
+                manifestSha256 = hash, manifestUrl = server.url + "/manifest", deleteExtras = true,
+            )
+            val events = mutableListOf<String>()
+            val callbacks = workerCallbacks(events, beforeApply = {
+                assertEquals("old", target.readText())
+                assertTrue(extra.isFile)
+                events += "apply"
+                true
+            })
+            val result = worker(tmp.newFolder("manifest-work"), { destination })
+                .execute(command, callbacks).completedResult()
+            assertEquals(result.detail, "success", result.status)
+            assertArrayEquals(content, target.readBytes())
+            assertFalse(extra.exists())
+            assertEquals(1, result.updated)
+            assertEquals(1, result.deleted)
+            assertEquals(listOf("validation_start", "transfer", "validated", "apply"), events)
+        }
+    }
+
+    @Test
+    fun `manifest with empty files completes without requesting the blob`() {
+        val manifest = manifest("empty.bin" to byteArrayOf(), "nested/empty.bin" to byteArrayOf())
+        val hash = sha256(manifest)
+        val destination = tmp.newFolder("empty-manifest-destination")
+        val extra = File(destination, "extra.bin").apply { writeText("remove") }
+        TestHttpServer(
+            listOf(successfulHttpResponse(manifest, "\"$hash\"")),
+        ).use { server ->
+            val command = manifestCommand(server.url, manifest, 0L, deleteExtras = true)
+            val result = worker(tmp.newFolder("empty-manifest-work"), { destination })
+                .execute(command, workerCallbacks()).completedResult()
+
+            assertEquals("success", result.status)
+            assertTrue(File(destination, "empty.bin").isFile)
+            assertEquals(0L, File(destination, "empty.bin").length())
+            assertTrue(File(destination, "nested/empty.bin").isFile)
+            assertEquals(0L, File(destination, "nested/empty.bin").length())
+            assertFalse(extra.exists())
+            assertEquals(1, server.requests.size)
+        }
+    }
+
+    @Test
+    fun `manifest with no file entries is rejected before sync pruning`() {
+        val manifest = manifest()
+        val hash = sha256(manifest)
+        val destination = tmp.newFolder("empty-list-destination")
+        val existing = File(destination, "keep.bin").apply { writeText("keep") }
+        TestHttpServer(
+            listOf(successfulHttpResponse(manifest, "\"$hash\"")),
+        ).use { server ->
+            val command = manifestCommand(server.url, manifest, 0L, deleteExtras = true)
+            val result = worker(tmp.newFolder("empty-list-work"), destinationProvider = { destination })
+                .execute(command, workerCallbacks()).completedResult()
+
+            assertEquals("fail", result.status)
+            assertEquals("validation_failed", result.failureCode)
+            assertEquals("keep", existing.readText())
+            assertEquals(1, server.requests.size)
+        }
+    }
+
+    @Test
+    fun `manifest preserves a unique decomposed Unicode path`() {
+        val path = "cafe\u0301/video.bin"
+        val content = "data".toByteArray()
+        val manifest = manifest(path to content)
+        val hash = sha256(manifest)
+        val destination = tmp.newFolder("nfd-destination")
+        TestHttpServer(
+            listOf(successfulHttpResponse(manifest, "\"$hash\""), successfulHttpResponse(content, "\"$hash\"")),
+        ).use { server ->
+            val command = manifestCommand(server.url, manifest, content.size.toLong())
+            val result = worker(tmp.newFolder("nfd-work"), destinationProvider = { destination })
+                .execute(command, workerCallbacks()).completedResult()
+
+            assertEquals(result.detail, "success", result.status)
+            assertArrayEquals(content, File(destination, path).readBytes())
+        }
+    }
+
+    @Test
+    fun `manifest rejects paths that alias through ancestor casing`() {
+        val manifest = manifest("A/f" to "one".toByteArray(), "a/F" to "two".toByteArray())
+        val destination = tmp.newFolder("case-collision-destination")
+        val existing = File(destination, "keep").apply { writeText("keep") }
+        TestHttpServer(listOf(successfulHttpResponse(manifest))).use { server ->
+            val command = manifestCommand(server.url, manifest, 6L, deleteExtras = true)
+            val result = worker(tmp.newFolder("case-collision-work"), destinationProvider = { destination })
+                .execute(command, workerCallbacks()).completedResult()
+
+            assertEquals("fail", result.status)
+            assertEquals("validation_failed", result.failureCode)
+            assertEquals("keep", existing.readText())
+            assertEquals(1, server.requests.size)
+        }
+    }
+
+    @Test
+    fun `manifest sync keeps newly placed file under case aliased destination ancestor`() {
+        val content = "new content".toByteArray()
+        val manifest = manifest("photos/video" to content)
+        val hash = sha256(manifest)
+        val destination = tmp.newFolder("case-alias-destination")
+        val extra = File(destination, "Photos/old.txt").apply {
+            parentFile!!.mkdirs()
+            writeText("remove")
+        }
+        TestHttpServer(
+            listOf(successfulHttpResponse(manifest, "\"$hash\""), successfulHttpResponse(content, "\"$hash\"")),
+        ).use { server ->
+            val command = manifestCommand(server.url, manifest, content.size.toLong(), deleteExtras = true)
+            val result = worker(tmp.newFolder("case-alias-work"), { destination })
+                .execute(command, workerCallbacks()).completedResult()
+
+            assertEquals("success", result.status)
+            assertArrayEquals(content, File(destination, "photos/video").readBytes())
+            assertFalse(extra.exists())
+        }
+    }
+
+    @Test
+    fun `first placement rejects a conflict at the last path before changing the first file`() {
+        val first = "first".toByteArray()
+        val last = "last".toByteArray()
+        val manifest = manifest("a.bin" to first, "z/last.bin" to last)
+        val hash = sha256(manifest)
+        for (conflict in listOf("directory-at-target", "file-at-parent")) {
+            val destination = tmp.newFolder("last-conflict-$conflict")
+            val existing = File(destination, "a.bin").apply { writeText("old") }
+            if (conflict == "directory-at-target") {
+                File(destination, "z/last.bin").mkdirs()
+            } else {
+                File(destination, "z").writeText("blocks the parent directory")
+            }
+            TestHttpServer(
+                listOf(successfulHttpResponse(manifest, "\"$hash\""), successfulHttpResponse(first + last, "\"$hash\"")),
+            ).use { server ->
+                val command = manifestCommand(server.url, manifest, (first.size + last.size).toLong())
+                val result = worker(tmp.newFolder("last-conflict-work-$conflict"), { destination })
+                    .execute(command, workerCallbacks()).completedResult()
+
+                assertEquals(conflict, "invalid_destination", result.failureCode)
+                assertEquals(conflict, "old", existing.readText())
+                if (conflict == "directory-at-target") {
+                    assertTrue(File(destination, "z/last.bin").isDirectory)
+                } else {
+                    assertEquals("blocks the parent directory", File(destination, "z").readText())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `manifest request retries after an interrupted response body`() {
+        val content = "blob".toByteArray()
+        val manifest = manifest("video" to content)
+        val hash = sha256(manifest)
+        val etag = "\"$hash\""
+        val goodManifest = successfulHttpResponse(manifest, etag)
+        val truncatedManifest = response("HTTP/1.1 200 OK\r\nContent-Length: ${manifest.size + 10}\r\nETag: $etag", manifest)
+        val blob = successfulHttpResponse(content, etag)
+        var retries = 0
+        val destination = File(tmp.root, "retry-manifest-destination")
+        TestHttpServer(listOf(truncatedManifest, goodManifest, blob)).use { server ->
+            val command = manifestCommand(server.url, manifest, content.size.toLong())
+            val result = worker(
+                tmp.newFolder("retry-manifest-work"),
+                destinationProvider = { destination },
+                retryDelay = { retries++ },
+            )
+                .execute(command, workerCallbacks()).completedResult()
+
+            assertEquals(result.detail, "success", result.status)
+            assertEquals(1, retries)
+            assertArrayEquals(content, File(destination, "video").readBytes())
+            assertEquals(3, server.requests.size)
+        }
+    }
+
+    @Test
+    fun `manifest push treats queued 503 as a transient failure inside the idle deadline`() {
+        val content = "blob".toByteArray()
+        val manifest = manifest("video" to content)
+        val hash = sha256(manifest)
+        var now = 0L
+        val retries = mutableListOf<Long>()
+        TestHttpServer(
+            listOf(
+                successfulHttpResponse(manifest, "\"$hash\""),
+                response(
+                    "HTTP/1.1 503 Service Unavailable\r\nX-MDM-Transfer-Status: queued\r\n" +
+                        "Retry-After: 10\r\nContent-Length: 0",
+                ),
+            ),
+        ).use { server ->
+            val command = manifestCommand(server.url, manifest, content.size.toLong())
+            val execution = worker(
+                tmp.newFolder("queued-manifest-work"),
+                destinationProvider = { tmp.newFolder("queued-manifest-destination") },
+                retryDelay = { delay -> retries += delay; now += delay },
+                monotonicMillis = { now },
+                noProgressTimeoutMs = 1_000L,
+            ).execute(
+                command.copy(artifactUrl = server.url, manifestUrl = server.url + "/manifest"),
+                workerCallbacks(),
+            )
+
+            assertEquals("download_interrupted", execution.interruptedOutcome().reason)
+            assertEquals("download_failed", execution.interruptedOutcome().failureCode)
+            assertEquals(listOf(1_000L), retries)
+            assertEquals(2, server.requests.size)
+        }
+    }
+
+    @Test
+    fun `revoked lease on manifest request preserves the job for manual resume`() {
+        val hash = "a".repeat(64)
+        var retries = 0
+        val work = tmp.newFolder("revoked-manifest-work")
+        val manifest = manifest("video" to "x".toByteArray())
+        TestHttpServer(
+            listOf(response("HTTP/1.1 409 Conflict\r\nX-Push-Lease-Status: revoked\r\nContent-Length: 0")),
+        ).use { server ->
+            val command = manifestCommand(server.url, manifest, 1L, expectedManifestSha256 = hash)
+            val execution = worker(
+                work,
+                destinationProvider = { File(tmp.root, "revoked-manifest-destination") },
+                retryDelay = { retries++ },
+            ).execute(command, workerCallbacks())
+
+            val outcome = execution.interruptedOutcome()
+            assertEquals("server_lease_revoked", outcome.reason)
+            assertEquals("push_lease_revoked", outcome.failureCode)
+            assertEquals(0, retries)
+            assertEquals(1, server.requests.size)
+        }
+    }
+
+    @Test
+    fun `manifest resume continues from a file boundary and from inside a file`() {
+        val first = "first".toByteArray()
+        val second = "second".toByteArray()
+        val third = "third".toByteArray()
+        val stream = first + second + third
+        val manifest = manifest("first" to first, "second" to second, "third" to third)
+        val hash = sha256(manifest)
+        val etag = "\"$hash\""
+        val cases = listOf(
+            "between-files" to first.size,
+            "inside-file" to first.size + 2,
+        )
+        for ((name, offset) in cases) {
+            val work = File(tmp.root, "resume-$name")
+            val destination = File(tmp.root, "resume-destination-$name")
+            val command = manifestCommand("http://unused", manifest, stream.size.toLong())
+            seedManifestResume(work, command, manifest)
+            File(work, "staging/first").writeBytes(first)
+            if (name == "inside-file") File(work, "staging/second").writeBytes(second.copyOfRange(0, 2))
+            val suffix = stream.copyOfRange(offset, stream.size)
+            val manifestResponse = successfulHttpResponse(manifest, etag)
+            val blobResponse = partialHttpResponse(suffix, offset, stream.size, etag)
+            TestHttpServer(listOf(manifestResponse, blobResponse)).use { server ->
+                val locatedCommand = command.copy(
+                    artifactUrl = server.url,
+                    manifestUrl = server.url + "/manifest",
+                )
+                val result = worker(work, destinationProvider = { destination }, retryDelay = {})
+                    .execute(locatedCommand, workerCallbacks()).completedResult()
+
+                assertEquals(result.detail, "success", result.status)
+                assertTrue(server.requests.last().contains("Range: bytes=$offset-"))
+                assertArrayEquals(first, File(destination, "first").readBytes())
+                assertArrayEquals(second, File(destination, "second").readBytes())
+                assertArrayEquals(third, File(destination, "third").readBytes())
+            }
+        }
+    }
+
+    @Test
+    fun `manifest resume accepts ranges that end early at or inside a file`() {
+        val first = "first".toByteArray() // stream bytes 0-4
+        val second = "second".toByteArray() // stream bytes 5-10
+        val third = "third".toByteArray() // stream bytes 11-15
+        val stream = first + second + third
+        val manifest = manifest("first" to first, "second" to second, "third" to third)
+        val etag = "\"${sha256(manifest)}\""
+        val work = File(tmp.root, "split-range-work")
+        val destination = File(tmp.root, "split-range-destination")
+        val command = manifestCommand("http://unused", manifest, stream.size.toLong())
+        seedManifestResume(work, command, manifest)
+        File(work, "staging/first").writeBytes(first.copyOfRange(0, 2))
+        fun range(start: Int, endInclusive: Int) = response(
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: ${endInclusive - start + 1}\r\n" +
+                "Content-Range: bytes $start-$endInclusive/${stream.size}\r\nETag: $etag",
+            stream.copyOfRange(start, endInclusive + 1),
+        )
+        var retries = 0
+        TestHttpServer(
+            listOf(successfulHttpResponse(manifest, etag), range(2, 4), range(5, 7), range(8, stream.size - 1)),
+        ).use { server ->
+            val result = worker(work, destinationProvider = { destination }, retryDelay = { retries++ })
+                .execute(
+                    command.copy(artifactUrl = server.url, manifestUrl = server.url + "/manifest"),
+                    workerCallbacks(),
+                ).completedResult()
+
+            assertEquals(result.detail, "success", result.status)
+            assertEquals(0, retries)
+            assertEquals(
+                listOf("Range: bytes=2-", "Range: bytes=5-", "Range: bytes=8-"),
+                server.requests.drop(1).map { request -> request.lines().single { it.startsWith("Range:") } },
+            )
+            assertArrayEquals(first, File(destination, "first").readBytes())
+            assertArrayEquals(second, File(destination, "second").readBytes())
+            assertArrayEquals(third, File(destination, "third").readBytes())
+        }
+    }
+
+    @Test
+    fun `manifest resume rejects invalid ranges and keeps staged bytes for manual resume`() {
+        val content = "content".toByteArray()
+        val manifest = manifest("video" to content)
+        val etag = "\"${sha256(manifest)}\""
+        val suffix = content.copyOfRange(2, content.size)
+        val cases = listOf(
+            Triple("wrong-start", "bytes 3-${content.lastIndex}/${content.size}", suffix),
+            Triple("past-the-end", "bytes 2-${content.size}/${content.size}", suffix + byteArrayOf(0)),
+            Triple("length-mismatch", "bytes 2-${content.lastIndex}/${content.size}", suffix.copyOfRange(1, suffix.size)),
+        )
+        for ((name, contentRange, body) in cases) {
+            val work = File(tmp.root, "invalid-range-$name")
+            val command = manifestCommand("http://unused", manifest, content.size.toLong())
+            seedManifestResume(work, command, manifest)
+            File(work, "staging/video").writeBytes(content.copyOfRange(0, 2))
+            var retries = 0
+            val invalid = response(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: ${body.size}\r\n" +
+                    "Content-Range: $contentRange\r\nETag: $etag",
+                body,
+            )
+            TestHttpServer(listOf(successfulHttpResponse(manifest, etag), invalid)).use { server ->
+                val outcome = worker(
+                    work,
+                    destinationProvider = { File(tmp.root, "invalid-range-destination-$name") },
+                    retryDelay = { retries++ },
+                ).execute(
+                    command.copy(artifactUrl = server.url, manifestUrl = server.url + "/manifest"),
+                    workerCallbacks(),
+                ).interruptedOutcome()
+
+                assertEquals(name, "download_interrupted", outcome.reason)
+                assertEquals(name, "download_failed", outcome.failureCode)
+                assertEquals(name, 0, retries)
+                assertArrayEquals(name, content.copyOfRange(0, 2), File(work, "staging/video").readBytes())
+            }
+        }
+    }
+
+    @Test
+    fun `manifest resume rejects an unexpected staged path before touching staged files`() {
+        val first = "first".toByteArray()
+        val second = "second".toByteArray()
+        val manifest = manifest("first" to first, "second" to second)
+        val work = File(tmp.root, "unexpected-staging-work")
+        val command = manifestCommand("http://unused", manifest, (first.size + second.size).toLong())
+        seedManifestResume(work, command, manifest)
+        // Same size with different content: reconciliation would delete it after hashing.
+        File(work, "staging/first").writeText("wrong")
+        File(work, "staging/unexpected").writeText("not in the manifest")
+        TestHttpServer(listOf(successfulHttpResponse(manifest))).use { server ->
+            val result = worker(work, destinationProvider = { File(tmp.root, "unexpected-staging-destination") })
+                .execute(
+                    command.copy(artifactUrl = server.url, manifestUrl = server.url + "/manifest"),
+                    workerCallbacks(),
+                ).completedResult()
+
+            assertEquals("fail", result.status)
+            assertEquals("validation_failed", result.failureCode)
+            assertEquals("wrong", File(work, "staging/first").readText())
+            assertTrue(server.requests.isEmpty())
+        }
+    }
+
+    @Test
+    fun `manifest placement recovery preserves the prune plan and existing extras until apply`() {
+        val first = "new first".toByteArray()
+        val second = "new second".toByteArray()
+        val manifest = manifest("first" to first, "second" to second)
+        val hash = sha256(manifest)
+        val destination = tmp.newFolder("apply-recovery-destination")
+        val firstTarget = File(destination, "first").apply { writeBytes(first) }
+        val secondTarget = File(destination, "second").apply { writeText("old second") }
+        val extra = File(destination, "extra").apply { writeText("keep until apply") }
+        val work = File(tmp.root, "apply-recovery-work")
+        val command = manifestCommand(
+            "http://unused", manifest, (first.size + second.size).toLong(), deleteExtras = true,
+        )
+        seedManifestResume(work, command, manifest)
+        File(work, "staging/second").writeBytes(second)
+        File(work, "manifest-apply.json").writeText(
+            JSONObject().apply {
+                put("manifest_sha256", hash)
+                put("destination", destination.canonicalPath)
+                put("added", 1)
+                put("updated", 1)
+                put("deleted", JSONObject.NULL)
+            }.toString(),
+        )
+        TestHttpServer(
+            listOf(successfulHttpResponse(manifest, "\"$hash\"")),
+        ).use { server ->
+            val events = mutableListOf<String>()
+            val result = worker(work, destinationProvider = { destination })
+                .execute(
+                    command.copy(artifactUrl = server.url, manifestUrl = server.url + "/manifest"),
+                    workerCallbacks(events, beforeApply = {
+                        assertTrue(firstTarget.isFile)
+                        assertEquals("old second", secondTarget.readText())
+                        assertTrue(extra.isFile)
+                        events += "apply"
+                        true
+                    }),
+                ).completedResult()
+
+            assertEquals(result.detail, "success", result.status)
+            assertArrayEquals(first, firstTarget.readBytes())
+            assertArrayEquals(second, secondTarget.readBytes())
+            assertFalse(extra.exists())
+            assertEquals(1, result.added)
+            assertEquals(1, result.updated)
+            assertEquals(1, result.deleted)
+            assertEquals(listOf("validation_start", "transfer", "validated", "apply"), events)
+            assertEquals(1, server.requests.size)
+        }
+    }
+
+    @Test
+    fun `resumed placement rechecks destination conflicts that appeared while it was stopped`() {
+        val first = "first".toByteArray()
+        val last = "last".toByteArray()
+        val manifest = manifest("a.bin" to first, "z/last.bin" to last)
+        val hash = sha256(manifest)
+        val destination = tmp.newFolder("resume-conflict-destination")
+        val existing = File(destination, "a.bin").apply { writeText("old") }
+        val work = File(tmp.root, "resume-conflict-work")
+        val command = manifestCommand("http://unused", manifest, (first.size + last.size).toLong())
+        seedManifestResume(work, command, manifest)
+        File(work, "staging/a.bin").writeBytes(first)
+        File(work, "staging/z").mkdirs()
+        File(work, "staging/z/last.bin").writeBytes(last)
+        File(work, "manifest-apply.json").writeText(
+            JSONObject().put("manifest_sha256", hash)
+                .put("destination", destination.canonicalPath)
+                .put("added", 1).put("updated", 1).toString(),
+        )
+        File(destination, "z").writeText("appeared while stopped")
+        TestHttpServer(listOf(successfulHttpResponse(manifest, "\"$hash\""))).use { server ->
+            val result = worker(work, destinationProvider = { destination }).execute(
+                command.copy(artifactUrl = server.url, manifestUrl = server.url + "/manifest"),
+                workerCallbacks(),
+            ).completedResult()
+
+            assertEquals("invalid_destination", result.failureCode)
+            assertEquals("old", existing.readText())
+            assertEquals("appeared while stopped", File(destination, "z").readText())
+        }
+    }
+
+    @Test
+    fun `resumed sync stops before pruning when a placed file changes without growing`() {
+        val original = "first".toByteArray()
+        val manifest = manifest("placed" to original)
+        val destination = tmp.newFolder("changed-placed-destination")
+        val placed = File(destination, "placed").apply { writeBytes(original) }
+        val extra = File(destination, "extra").apply { writeText("keep me") }
+        TestHttpServer(listOf(successfulHttpResponse(manifest))).use { server ->
+            val command = manifestCommand(server.url, manifest, original.size.toLong(), deleteExtras = true)
+            val work = tmp.newFolder("changed-placed-work")
+            seedManifestResume(work, command, manifest)
+            File(work, "manifest-apply.json").writeText(
+                JSONObject().put("manifest_sha256", sha256(manifest))
+                    .put("destination", destination.canonicalPath)
+                    .put("added", 1).put("updated", 0).toString(),
+            )
+
+            val result = worker(work, destinationProvider = { destination }).execute(
+                command,
+                workerCallbacks(beforeApply = {
+                    placed.writeText("other")
+                    true
+                }),
+            ).completedResult()
+
+            assertEquals("fail", result.status)
+            assertEquals("apply_recovery_failed", result.failureCode)
+            assertEquals("other", placed.readText())
+            assertEquals("keep me", extra.readText())
+        }
+    }
+
+    @Test
+    fun `manifest hash and resumed blob etag are checked before destination changes`() {
+        val content = "new".toByteArray()
+        val manifest = manifest("video" to content)
+        val actualHash = sha256(manifest)
+        val badHash = "b".repeat(64).takeUnless { it == actualHash } ?: "c".repeat(64)
+        val destination = tmp.newFolder("bad-manifest-destination")
+        val old = File(destination, "video").apply { writeText("old") }
+        val events = mutableListOf<String>()
+        TestHttpServer(
+            listOf(successfulHttpResponse(manifest, "\"$badHash\"")),
+        ).use { server ->
+            val badCommand = manifestCommand(
+                server.url,
+                manifest,
+                content.size.toLong(),
+                expectedManifestSha256 = badHash,
+            )
+            val result = worker(tmp.newFolder("bad-manifest-work"), destinationProvider = { destination })
+                .execute(badCommand, workerCallbacks(events, beforeApply = { events += "apply"; true }))
+                .completedResult()
+            assertEquals("fail", result.status)
+            assertEquals("artifact_identity_mismatch", result.failureCode)
+            assertEquals("old", old.readText())
+            assertFalse("apply" in events)
+            assertEquals(1, server.requests.size)
+        }
+
+        val work = File(tmp.root, "resumed-etag-work")
+        val resumedDestination = tmp.newFolder("resumed-etag-destination")
+        val resumedOld = File(resumedDestination, "video").apply { writeText("old") }
+        val command = manifestCommand("http://unused", manifest, content.size.toLong())
+        seedManifestResume(work, command, manifest)
+        File(work, "staging/video").writeBytes(content.copyOfRange(0, 1))
+        val manifestResponse = successfulHttpResponse(manifest)
+        val wrongEtag = "\"${"d".repeat(64)}\""
+        val wrongEtagResponse = partialHttpResponse(content.copyOfRange(1, content.size), 1, content.size, wrongEtag)
+        TestHttpServer(listOf(manifestResponse, wrongEtagResponse)).use { server ->
+            val resumedCommand = command.copy(artifactUrl = server.url, manifestUrl = server.url + "/manifest")
+            val result = worker(work, destinationProvider = { resumedDestination }, retryDelay = {})
+                .execute(resumedCommand, workerCallbacks()).completedResult()
+
+            assertEquals("fail", result.status)
+            assertEquals("artifact_identity_mismatch", result.failureCode)
+            assertTrue(server.requests.last().contains("Range: bytes=1-"))
+            assertTrue(server.requests.last().contains("If-Match: \"$actualHash\""))
+            assertEquals(content[0], File(work, "staging/video").readBytes()[0])
+            assertEquals("old", resumedOld.readText())
+        }
+    }
+
+    @Test
+    fun `short oversized and same-length changed blobs never reach apply`() {
+        val content = "right".toByteArray()
+        val manifest = manifest("video" to content)
+        val hash = sha256(manifest)
+        val etag = "\"$hash\""
+
+        for ((name, blob) in listOf("oversized" to "right!".toByteArray(), "changed" to "wrong".toByteArray())) {
+            val destination = tmp.newFolder("damaged-$name-destination")
+            val old = File(destination, "video").apply { writeText("old") }
+            val extra = File(destination, "extra").apply { writeText("keep") }
+            var applied = false
+            val manifestResponse = successfulHttpResponse(manifest, etag)
+            val blobResponse = successfulHttpResponse(blob, etag)
+            TestHttpServer(listOf(manifestResponse, blobResponse)).use { server ->
+                val command = manifestCommand(server.url, manifest, content.size.toLong(), deleteExtras = true)
+                val result = worker(tmp.newFolder("damaged-$name-work"), destinationProvider = { destination })
+                    .execute(command, workerCallbacks(beforeApply = { applied = true; true }))
+                    .completedResult()
+
+                assertEquals("fail", result.status)
+                assertEquals("artifact_identity_mismatch", result.failureCode)
+                assertFalse(applied)
+                assertEquals("old", old.readText())
+                assertEquals("keep", extra.readText())
+            }
+        }
+
+        val destination = tmp.newFolder("damaged-short-destination")
+        val old = File(destination, "video").apply { writeText("old") }
+        val extra = File(destination, "extra").apply { writeText("keep") }
+        val work = tmp.newFolder("damaged-short-work")
+        var now = 0L
+        var applied = false
+        val manifestResponse = successfulHttpResponse(manifest, etag)
+        val shortBlob = response("HTTP/1.1 200 OK\r\nContent-Length: ${content.size}\r\nETag: $etag", content.copyOfRange(0, 2))
+        TestHttpServer(listOf(manifestResponse, shortBlob)).use { server ->
+            val command = manifestCommand(server.url, manifest, content.size.toLong(), deleteExtras = true)
+            val execution = worker(
+                work,
+                destinationProvider = { destination },
+                retryDelay = { now += it },
+                monotonicMillis = { now },
+                noProgressTimeoutMs = 100L,
+            ).execute(command, workerCallbacks(beforeApply = { applied = true; true }))
+
+            val outcome = execution.interruptedOutcome()
+            assertEquals("download_interrupted", outcome.reason)
+            assertFalse(applied)
+            assertEquals(2L, File(work, "staging/video").length())
+            assertEquals("old", old.readText())
+            assertEquals("keep", extra.readText())
+        }
+    }
+
+    @Test
     fun `execute stops HTTP retries when interrupted body and persistence both fail`() {
         for (failureStep in listOf("flush", "sync", "close")) {
             for (validPartial in listOf(true, false)) {
@@ -675,6 +1304,41 @@ class PushFilesWorkerTest {
             .digest(bytes)
             .joinToString("") { "%02x".format(it) }
 
+    private fun manifest(vararg files: Pair<String, ByteArray>): ByteArray {
+        val entries = org.json.JSONArray()
+        for ((path, content) in files) {
+            entries.put(JSONObject().put("path", path).put("size", content.size).put("sha256", sha256(content)))
+        }
+        return JSONObject().put("version", 1).put("files", entries).toString().toByteArray()
+    }
+
+    private fun manifestCommand(
+        artifactUrl: String,
+        manifest: ByteArray,
+        blobSize: Long,
+        deleteExtras: Boolean = false,
+        expectedManifestSha256: String = sha256(manifest),
+    ): PushProtocol.Command {
+        val etag = "\"$expectedManifestSha256\""
+        return command(artifactUrl, blobSize).copy(
+            artifactFormat = PushProtocol.CAP_PUSH_MANIFEST_V1,
+            artifactSha256 = null,
+            artifactEtag = etag,
+            manifestSha256 = expectedManifestSha256,
+            manifestUrl = "$artifactUrl/manifest",
+            deleteExtras = deleteExtras,
+        )
+    }
+
+    private fun successfulHttpResponse(bytes: ByteArray, etag: String = "\"${sha256(bytes)}\"") =
+        response("HTTP/1.1 200 OK\r\nContent-Length: ${bytes.size}\r\nETag: $etag", bytes)
+
+    private fun partialHttpResponse(bytes: ByteArray, offset: Int, total: Int, etag: String) = response(
+        "HTTP/1.1 206 Partial Content\r\nContent-Length: ${bytes.size}\r\n" +
+            "Content-Range: bytes $offset-${total - 1}/$total\r\nETag: $etag",
+        bytes,
+    )
+
     private fun seedResume(
         work: File,
         command: PushProtocol.Command,
@@ -694,6 +1358,73 @@ class PushFilesWorkerTest {
                 put("artifact_etag", etag)
             }.toString(),
         )
+    }
+
+    private fun seedManifestResume(work: File, command: PushProtocol.Command, manifest: ByteArray) {
+        work.mkdirs()
+        File(work, "metadata.json").writeText(command.toJson().toString())
+        File(work, "manifest.json").writeBytes(manifest)
+        File(work, "staging").mkdirs()
+    }
+
+    @Test
+    fun `manifest resume offset counts only the contiguous regular staged bytes`() {
+        val content = "data".toByteArray()
+        val manifest = manifest(
+            "empty/zero" to byteArrayOf(), "one/a" to content,
+            "two/b" to content, "one/c" to content,
+        )
+        val work = tmp.newFolder("manifest-prefix")
+        val command = manifestCommand("http://unused", manifest, 12L)
+        seedManifestResume(work, command, manifest)
+        val firstDir = File(work, "staging/one").apply { mkdir() }
+        File(firstDir, "a").writeBytes(content)
+        File(firstDir, "c").writeBytes(content)
+        val worker = worker(work)
+        assertEquals(4L, worker.validatedResumeOffset(command))
+
+        val secondDir = File(work, "staging/two").apply { mkdir() }
+        val second = File(secondDir, "b")
+        second.writeText("da")
+        assertEquals(6L, worker.validatedResumeOffset(command))
+        second.writeBytes(content)
+        assertEquals(12L, worker.validatedResumeOffset(command))
+
+        assertTrue(second.delete())
+        java.nio.file.Files.createSymbolicLink(second.toPath(), File(firstDir, "a").toPath())
+        assertEquals(4L, worker.validatedResumeOffset(command))
+    }
+
+    @Test
+    fun `manifest resume offsets span 2 and 4 GiB across staged files`() {
+        val work = tmp.newFolder("large-offsets")
+        val staging = File(work, "staging").apply { mkdir() }
+        val leading = byteArrayOf(1)
+        File(staging, "first").writeBytes(leading)
+        val largeSize = (1L shl 32) + 4
+        val files = org.json.JSONArray()
+            .put(JSONObject().put("path", "first").put("size", 1).put("sha256", sha256(leading)))
+            .put(JSONObject().put("path", "large").put("size", largeSize).put("sha256", "a".repeat(64)))
+        val manifest = JSONObject().put("version", 1).put("files", files).toString().toByteArray()
+        val digest = sha256(manifest)
+        val command = command(artifactSize = largeSize + 1).copy(
+            artifactFormat = PushProtocol.CAP_PUSH_MANIFEST_V1,
+            artifactSha256 = null,
+            artifactEtag = "\"$digest\"",
+            manifestUrl = "http://server/manifest",
+            manifestSha256 = digest,
+        )
+        File(work, "metadata.json").writeText(command.toJson().toString())
+        File(work, "manifest.json").writeBytes(manifest)
+        val worker = worker(work)
+        java.io.RandomAccessFile(File(staging, "large"), "rw").use { partial ->
+            for (boundary in listOf(1L shl 31, 1L shl 32)) {
+                for (offset in (boundary - 1)..(boundary + 1)) {
+                    partial.setLength(offset - leading.size)
+                    assertEquals(offset, worker.validatedResumeOffset(command))
+                }
+            }
+        }
     }
 
     @Test
@@ -906,6 +1637,36 @@ class PushFilesWorkerTest {
             assertTrue(server.request.contains("If-Match: \"v1\""))
             assertEquals(remaining.size, server.responseBytesWritten)
             assertEquals("resume-proof", File(destination, "content.txt").readText())
+        }
+    }
+
+    @Test
+    fun `ZIP resume completes when a range ends before the artifact`() {
+        val archive = zip("content.txt" to "split-range-proof").readBytes()
+        val firstSplit = archive.size / 3
+        val secondSplit = archive.size * 2 / 3
+        val destination = tmp.newFolder("zip-split-range-destination")
+        val work = File(tmp.root, "zip-split-range-work")
+        fun range(start: Int, endInclusive: Int) = response(
+            "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\n" +
+                "Content-Range: bytes $start-$endInclusive/${archive.size}\r\n" +
+                "Content-Length: ${endInclusive - start + 1}",
+            archive.copyOfRange(start, endInclusive + 1),
+        )
+        TestHttpServer(listOf(range(firstSplit, secondSplit - 1), range(secondSplit, archive.lastIndex))).use { server ->
+            val command = command(
+                artifactUrl = server.url,
+                artifactSize = archive.size.toLong(),
+                artifactSha256 = sha256(archive),
+            )
+            seedResume(work, command, archive.copyOfRange(0, firstSplit))
+            val result = worker(work, { destination }, retryDelay = {})
+                .execute(command, workerCallbacks()).completedResult()
+
+            assertEquals(result.detail, "success", result.status)
+            assertTrue(server.requests[0].contains("Range: bytes=$firstSplit-"))
+            assertTrue(server.requests[1].contains("Range: bytes=$secondSplit-"))
+            assertEquals("split-range-proof", File(destination, "content.txt").readText())
         }
     }
 

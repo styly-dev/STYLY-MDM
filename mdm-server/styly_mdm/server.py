@@ -17,12 +17,10 @@ import re
 import secrets
 import shutil
 import socket
-import struct
 import sys
 import tempfile
 import time
 import uuid
-import zipfile
 from collections.abc import Awaitable
 from dataclasses import dataclass, field, replace
 from ipaddress import ip_address
@@ -1567,58 +1565,6 @@ def strip_common_root(relpaths: list[str]) -> tuple[str | None, list[str]]:
     root = next(iter(roots))
     return root, [p.split("/", 1)[1] for p in relpaths]
 
-
-def zip_tree(root: Path, dest_zip: Path) -> None:
-    """Zip every file under ``root`` into ``dest_zip`` using forward-slash relative names."""
-    with zipfile.ZipFile(dest_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-        for path in sorted(root.rglob("*")):
-            if path.is_file():
-                zf.write(path, path.relative_to(root).as_posix())
-    _mark_zip64_directory_offset(dest_zip)
-
-
-def _mark_zip64_directory_offset(path: Path) -> None:
-    """Signal ZIP64 to Android before the generated work file is hashed and published.
-
-    Python can write ZIP64 end records while leaving the classic directory offset
-    below 4 GiB. Android's ZipFile detects ZIP64 only when a classic field is a
-    sentinel and otherwise mistakes the ZIP64 records for the directory.
-    zip_tree creates single-disk archives without comments.
-    """
-    with path.open("r+b") as archive:
-        size = archive.seek(0, os.SEEK_END)
-        if size < 22:
-            raise ValueError("Generated ZIP is missing its end record")
-        eocd_pos = size - 22
-        archive.seek(eocd_pos)
-        signature, disk, directory_disk, disk_entries, entries, directory_size, directory_offset, comment_size = (
-            struct.unpack("<4s4H2IH", archive.read(22))
-        )
-        if signature != b"PK\x05\x06" or disk or directory_disk or comment_size:
-            raise ValueError("Generated ZIP has an invalid end record")
-        if (directory_offset != 0xffffffff and directory_size != 0xffffffff
-                and directory_offset + directory_size == eocd_pos):
-            return  # Ordinary ZIP; no ZIP64 records precede the end record.
-        if (directory_offset == 0xffffffff or directory_size == 0xffffffff
-                or disk_entries == 0xffff or entries == 0xffff):
-            return  # An existing sentinel already directs Android to ZIP64.
-
-        zip64_pos = directory_offset + directory_size
-        locator_pos = eocd_pos - 20
-        if zip64_pos + 56 > locator_pos:
-            raise ValueError("Generated ZIP has an invalid ZIP64 directory")
-        archive.seek(zip64_pos)
-        record = struct.unpack("<4sQ2H2I4Q", archive.read(56))
-        archive.seek(locator_pos)
-        locator = struct.unpack("<4sIQI", archive.read(20))
-        if (record[0] != b"PK\x06\x06" or record[1] < 44
-                or zip64_pos + 12 + record[1] != locator_pos
-                or record[4:8] != (0, 0, disk_entries, entries)
-                or record[8:10] != (directory_size, directory_offset)
-                or locator != (b"PK\x06\x07", 0, zip64_pos, 1)):
-            raise ValueError("Generated ZIP has invalid ZIP64 end records")
-        archive.seek(eocd_pos + 16)
-        archive.write(b"\xff\xff\xff\xff")
 
 
 # ---------------------------------------------------------------------------

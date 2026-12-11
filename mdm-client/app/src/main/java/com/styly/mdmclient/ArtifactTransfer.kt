@@ -140,8 +140,17 @@ private fun MessageDigest.updateWithFile(file: File, isCurrent: () -> Boolean) {
     }
 }
 
-private fun MessageDigest.hexDigest(): String =
-    digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+internal fun MessageDigest.hexDigest(): String {
+    val bytes = digest()
+    val digits = "0123456789abcdef"
+    return buildString(bytes.size * 2) {
+        for (byte in bytes) {
+            val value = byte.toInt() and 0xff
+            append(digits[value ushr 4])
+            append(digits[value and 15])
+        }
+    }
+}
 
 enum class PushFailureRecovery {
     RetryWithinDeadline,
@@ -280,9 +289,7 @@ internal fun downloadArtifact(request: ArtifactDownloadRequest): File {
                 throw error
             } catch (error: Exception) {
                 ensureCurrent(request)
-                val classifiedError = if (error.isRecoverableDownloadFailure() && error.hasStorageCleanupFailure()) {
-                    PushWorkerException("storage_write_failed", downloadFailureDetail(error), error)
-                } else error
+                val classifiedError = error.classifyArtifactCleanupFailure()
                 val policy = request.failurePolicy(classifiedError)
                 if (!policy.retainPartial) request.partialFile.delete()
                 if (!policy.retryWithinDeadline) throw classifiedError
@@ -298,6 +305,97 @@ internal fun downloadArtifact(request: ArtifactDownloadRequest): File {
 
     request.onValidationStart()
     return verifyAndFinalize(request, digest)
+}
+
+internal fun Response.checkPushLease() {
+    if (code == 409 && header("X-Push-Lease-Status").equals("revoked", ignoreCase = true)) {
+        throw PushWorkerException("push_lease_revoked", "server revoked the Push/Sync transfer lease")
+    }
+}
+
+/** The bytes an accepted artifact response carries. A 200 response always starts at byte 0. */
+internal data class ArtifactResponseRange(val start: Long, val length: Long)
+
+/**
+ * Checks the status, identity, Content-Range and Content-Length of an artifact response before
+ * its body is read. Callers handle queued (503) and revoked-lease (409) responses first.
+ *
+ * A resumed request ([offset] > 0) accepts a 206 that ends before the last byte; the caller
+ * then requests the rest. A rejected resumed response keeps the saved bytes for operator
+ * Resume, while a rejected first response is an identity failure.
+ */
+internal fun checkArtifactResponse(
+    response: Response,
+    offset: Long,
+    expectedSize: Long,
+    expectedEtag: String,
+): ArtifactResponseRange {
+    val status = response.code
+    if (status == HttpURLConnection.HTTP_PRECON_FAILED) {
+        throw httpFailure(status, "artifact_identity_mismatch", "artifact precondition failed (HTTP 412)")
+    }
+    if (status == HttpURLConnection.HTTP_NOT_FOUND || status == HttpURLConnection.HTTP_GONE) {
+        throw httpFailure(status, "artifact_unavailable", "artifact is unavailable (HTTP $status)")
+    }
+    if (status == 408 || status == 429 || status >= 500) {
+        throw httpFailure(
+            status,
+            "download_failed", "artifact download returned HTTP $status",
+            PushFailureRecovery.RetryWithinDeadline,
+        )
+    }
+
+    val handledStatuses = if (offset == 0L) setOf(HttpURLConnection.HTTP_OK)
+        else setOf(HttpURLConnection.HTTP_PARTIAL, HttpURLConnection.HTTP_OK, 416)
+    if (status !in handledStatuses) {
+        val recovery = when {
+            offset > 0L -> PushFailureRecovery.AwaitOperatorResume
+            else -> PushFailureRecovery.TerminalFailure
+        }
+        throw httpFailure(status, "download_failed", "artifact download returned unexpected HTTP $status", recovery)
+    }
+
+    fun rejectInvalidResponse(detail: String): Nothing {
+        if (offset > 0L) {
+            throw PushWorkerException("download_failed", detail, recovery = PushFailureRecovery.AwaitOperatorResume)
+        }
+        throw PushWorkerException("artifact_identity_mismatch", detail)
+    }
+
+    val responseEtag = response.header("ETag")
+    if (responseEtag == null || !PushProtocol.isStrongEtag(responseEtag)) {
+        rejectInvalidResponse("response did not provide a strong ETag")
+    }
+    if (responseEtag != expectedEtag) {
+        throw PushWorkerException("artifact_identity_mismatch", "artifact ETag changed while resuming")
+    }
+    val contentEncoding = response.header("Content-Encoding")?.trim()?.takeIf(String::isNotEmpty)
+    if (contentEncoding != null && !contentEncoding.equals("identity", ignoreCase = true)) {
+        rejectInvalidResponse("artifact response used non-identity Content-Encoding")
+    }
+
+    val declaredLength = response.body?.contentLength() ?: -1L
+    return when (status) {
+        HttpURLConnection.HTTP_PARTIAL -> {
+            val range = parseArtifactContentRange(response.header("Content-Range"))
+                ?: rejectInvalidResponse("missing or malformed Content-Range")
+            if (range.start != offset || range.totalLength != expectedSize ||
+                range.endInclusive < range.start || range.endInclusive >= range.totalLength
+            ) rejectInvalidResponse("Content-Range does not match the requested offset or expected size")
+            val rangeLength = range.endInclusive - range.start + 1L
+            if (declaredLength != rangeLength) {
+                rejectInvalidResponse("Content-Length does not match Content-Range")
+            }
+            ArtifactResponseRange(offset, rangeLength)
+        }
+        HttpURLConnection.HTTP_OK -> {
+            if (declaredLength >= 0L && declaredLength != expectedSize) {
+                rejectInvalidResponse("HTTP body length does not match the expected range")
+            }
+            ArtifactResponseRange(0L, expectedSize)
+        }
+        else -> rejectInvalidResponse("416 range cannot describe an incomplete local artifact")
+    }
 }
 
 private fun downloadArtifactOnce(
@@ -337,87 +435,13 @@ private fun downloadArtifactOnce(
             val retryAfterSeconds = response.header("Retry-After")?.toLongOrNull()?.coerceIn(1L, 10L) ?: 1L
             return retryAfterSeconds * 1_000L
         }
-        if (status == 409 && response.header("X-Push-Lease-Status")
-                ?.equals("revoked", ignoreCase = true) == true
-        ) {
-            throw PushWorkerException("push_lease_revoked", "server revoked the Push/Sync transfer lease")
-        }
-        if (status == HttpURLConnection.HTTP_PRECON_FAILED) {
-            throw httpFailure(status, "artifact_identity_mismatch", "artifact precondition failed (HTTP 412)")
-        }
-        if (status == HttpURLConnection.HTTP_NOT_FOUND || status == HttpURLConnection.HTTP_GONE) {
-            throw httpFailure(status, "artifact_unavailable", "artifact is unavailable (HTTP $status)")
-        }
-        if (status == 408 || status == 429 || status >= 500) {
-            throw httpFailure(
-                status,
-                "download_failed", "artifact download returned HTTP $status",
-                PushFailureRecovery.RetryWithinDeadline,
-            )
-        }
-
-        val handledStatuses = if (offset == 0L) setOf(HttpURLConnection.HTTP_OK)
-            else setOf(HttpURLConnection.HTTP_PARTIAL, HttpURLConnection.HTTP_OK, 416)
-        if (status !in handledStatuses) {
-            val recovery = when {
-                offset > 0L -> PushFailureRecovery.AwaitOperatorResume
-                else -> PushFailureRecovery.TerminalFailure
-            }
-            throw httpFailure(status, "download_failed", "artifact download returned unexpected HTTP $status", recovery)
-        }
-
-        fun rejectInvalidResponse(detail: String): Nothing {
-            if (offset > 0L) {
-                throw PushWorkerException("download_failed", detail, recovery = PushFailureRecovery.AwaitOperatorResume)
-            }
-            throw PushWorkerException("artifact_identity_mismatch", detail)
-        }
-
-        val responseEtag = response.header("ETag")
-        if (responseEtag == null || !PushProtocol.isStrongEtag(responseEtag)) {
-            rejectInvalidResponse("response did not provide a strong ETag")
-        }
-        if (responseEtag != request.expectedEtag) {
-            throw PushWorkerException("artifact_identity_mismatch", "artifact ETag changed while resuming")
-        }
-        val contentEncoding = response.header("Content-Encoding")?.trim()?.takeIf(String::isNotEmpty)
-        if (contentEncoding != null && !contentEncoding.equals("identity", ignoreCase = true)) {
-            rejectInvalidResponse("artifact response used non-identity Content-Encoding")
-        }
-
-        fun writeBody(append: Boolean, expectedLength: Long) {
-            val body = response.body ?: throw IOException("artifact response body is empty")
-            val declared = body.contentLength()
-            if (declared >= 0L && declared != expectedLength) {
-                rejectInvalidResponse("HTTP body length does not match the expected range")
-            }
-            writeArtifactBody(
-                body.byteStream(), request, append, expectedLength, digest, deadline,
-                onBytesWritten,
-            )
-        }
-
-        if (offset == 0L) {
-            writeBody(append = false, expectedLength = request.expectedSize)
-            return null
-        }
-
-        when (status) {
-            HttpURLConnection.HTTP_PARTIAL -> {
-                val range = parseArtifactContentRange(response.header("Content-Range"))
-                    ?: rejectInvalidResponse("missing or malformed Content-Range")
-                if (range.start != offset || range.totalLength != request.expectedSize ||
-                    range.endInclusive < range.start || range.endInclusive >= range.totalLength
-                ) rejectInvalidResponse("Content-Range does not match the requested offset or expected size")
-                val rangeLength = range.endInclusive - range.start + 1L
-                if ((response.body?.contentLength() ?: -1L) != rangeLength) {
-                    rejectInvalidResponse("Content-Length does not match Content-Range")
-                }
-                writeBody(append = true, expectedLength = rangeLength)
-            }
-            HttpURLConnection.HTTP_OK -> writeBody(append = false, expectedLength = request.expectedSize)
-            416 -> rejectInvalidResponse("416 range cannot describe an incomplete local artifact")
-        }
+        response.checkPushLease()
+        val range = checkArtifactResponse(response, offset, request.expectedSize, request.expectedEtag)
+        val body = response.body ?: throw IOException("artifact response body is empty")
+        writeArtifactBody(
+            body.byteStream(), request, append = range.start > 0L, range.length, digest, deadline,
+            onBytesWritten,
+        )
     } finally {
         deadline.attach(null)
         response.close()
@@ -484,9 +508,9 @@ private fun writeArtifactBody(
     }
 }
 
-private data class ArtifactContentRange(val start: Long, val endInclusive: Long, val totalLength: Long)
+internal data class ArtifactContentRange(val start: Long, val endInclusive: Long, val totalLength: Long)
 
-private fun parseArtifactContentRange(value: String?): ArtifactContentRange? {
+internal fun parseArtifactContentRange(value: String?): ArtifactContentRange? {
     val match = Regex("^bytes ([0-9]+)-([0-9]+)/([0-9]+)$").matchEntire(value ?: "") ?: return null
     return try {
         ArtifactContentRange(match.groupValues[1].toLong(), match.groupValues[2].toLong(), match.groupValues[3].toLong())
@@ -578,3 +602,8 @@ internal fun Throwable.hasStorageCleanupFailure(): Boolean = suppressed.any {
 
 internal fun Throwable.isRecoverableDownloadFailure(): Boolean = this is IOException ||
     this is PushWorkerException && recovery != PushFailureRecovery.TerminalFailure
+
+internal fun Exception.classifyArtifactCleanupFailure(): Exception =
+    if (isRecoverableDownloadFailure() && hasStorageCleanupFailure()) {
+        PushWorkerException("storage_write_failed", downloadFailureDetail(this), this)
+    } else this

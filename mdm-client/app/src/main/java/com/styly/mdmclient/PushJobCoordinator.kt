@@ -201,6 +201,7 @@ internal fun buildPushRegistrationFields(
         if (durabilityAvailable) {
             put(PushProtocol.CAP_PUSH_JOB_ID_V1)
             put(PushProtocol.CAP_PUSH_RESUME_V1)
+            put(PushProtocol.CAP_PUSH_MANIFEST_V1)
         }
     })
     put("push_state", JSONObject().apply {

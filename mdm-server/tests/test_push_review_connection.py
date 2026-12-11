@@ -89,7 +89,7 @@ async def test_interrupted_reports_preserve_paused_work_and_replacement_slot(
     manager, report_path, reason
 ):
     store = manager.store
-    capabilities = frozenset({"push_job_id_v1", "push_resume_v1"})
+    capabilities = frozenset({"push_job_id_v1", "push_resume_v1", "push_manifest_v1"})
     snapshot = await downloading_job(store, manager)
     job_id = snapshot["job_id"]
     if reason is None:
@@ -355,7 +355,7 @@ async def test_interrupted_reconcile_uses_job_v1_revision_not_capability_snapsho
 @pytest.mark.asyncio
 async def test_retry_exhaustion_allows_another_device_waiting_for_a_slot(manager):
     store = manager.store
-    capabilities = frozenset({"push_job_id_v1", "push_resume_v1"})
+    capabilities = frozenset({"push_job_id_v1", "push_resume_v1", "push_manifest_v1"})
     snapshot = await downloading_job(store, manager)
     job_id = snapshot["job_id"]
     # Add a second target to the fixture before it is claimed, as a multi-target
@@ -411,7 +411,7 @@ async def test_resume_rejection_carries_exact_cleanup_authority():
     runtime.artifact_gc_task = None
     runtime.send_timeout = 1
     ws = Ws()
-    session = live_session({"push_job_id_v1", "push_resume_v1"}, ws=ws)
+    session = live_session({"push_job_id_v1", "push_resume_v1", "push_manifest_v1"}, ws=ws)
     artifact_id = str(uuid.uuid4())
 
     await runtime._send_resume_rejected(
@@ -441,7 +441,7 @@ async def test_malformed_resume_identity_cannot_authorize_client_cleanup():
     runtime.artifact_gc_task = None
     runtime.send_timeout = 1
     ws = Ws()
-    session = live_session({"push_job_id_v1", "push_resume_v1"}, ws=ws)
+    session = live_session({"push_job_id_v1", "push_resume_v1", "push_manifest_v1"}, ws=ws)
 
     await runtime._send_resume_rejected(
         session,
@@ -466,7 +466,7 @@ async def test_failed_interrupted_reconciliation_returns_permanent_disposition()
                 "state": DeviceState.RECONCILING.value,
                 "artifact_id": artifact_id,
                 "dispatch_capability_snapshot_json": json.dumps(
-                    ["push_job_id_v1", "push_resume_v1"]
+                    ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"]
                 ),
             }
 
@@ -475,7 +475,7 @@ async def test_failed_interrupted_reconciliation_returns_permanent_disposition()
 
     runtime = runtime_for(Manager())
     ws = Ws()
-    session = live_session({"push_job_id_v1", "push_resume_v1"}, ws=ws)
+    session = live_session({"push_job_id_v1", "push_resume_v1", "push_manifest_v1"}, ws=ws)
 
     await runtime._handle_reconcile_report(
         session,
@@ -513,7 +513,7 @@ async def test_interrupted_reconciliation_without_artifact_never_resumes():
                 "state": DeviceState.RECONCILING.value,
                 "artifact_id": artifact_id,
                 "dispatch_capability_snapshot_json": json.dumps(
-                    ["push_job_id_v1", "push_resume_v1"]
+                    ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"]
                 ),
             }
 
@@ -523,7 +523,7 @@ async def test_interrupted_reconciliation_without_artifact_never_resumes():
 
     runtime = runtime_for(Manager())
     ws = Ws()
-    session = live_session({"push_job_id_v1", "push_resume_v1"}, ws=ws)
+    session = live_session({"push_job_id_v1", "push_resume_v1", "push_manifest_v1"}, ws=ws)
 
     await runtime._handle_reconcile_report(
         session,
@@ -580,7 +580,7 @@ async def test_operator_resume_reconciles_recovered_state_before_dispatch(manage
     runtime.publish = lambda _snapshot: asyncio.sleep(0)
     runtime.sessions = {
         "D1": live_session(
-            {"push_state_retry_v1", "push_job_id_v1", "push_resume_v1"}, session_id="one",
+            {"push_state_retry_v1", "push_job_id_v1", "push_resume_v1", "push_manifest_v1"}, session_id="one",
         )
     }
     admin = Ws()
@@ -1734,7 +1734,7 @@ async def test_replacement_register_withdraws_pending_resume(
     manager, disconnect_first, queued
 ):
     store = manager.store
-    capabilities = frozenset({"push_job_id_v1", "push_resume_v1"})
+    capabilities = frozenset({"push_job_id_v1", "push_resume_v1", "push_manifest_v1"})
     active = await downloading_job(store, manager)
     job_id = active["job_id"]
     await manager.mark_reconciling(

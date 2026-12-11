@@ -22,7 +22,10 @@ For end-user setup and usage, see the [README](../README.md).
 
 **Push Files** and **Sync Folder** use server-owned UUID jobs, a SQLite-backed
 lifecycle, immutable artifacts, and an Application-scoped client coordinator.
-Venue maps use the Push/Sync HTTP sender and resumable Android downloader.
+The server streams each new upload into one data file with a manifest. A `push_manifest_v1`
+headset verifies each entry as it writes staging, then renames the verified files into their
+destination. Sync removes extras after all placements. Every selected headset must support
+the format. The single-file downloader remains available for retained ZIP jobs and venue maps.
 The configuration controller owns the map assignment and PICO import. APK
 installation shares the server-wide download budget with both transfer types.
 See [resumable artifact transfer](PUSH_JOBS.md#resumable-artifact-transfer).
@@ -847,7 +850,8 @@ STYLY-MDM/
     │       ├── PushProtocol.kt           # Strict job-v1 wire protocol and durable codec
     │       ├── PushJobCoordinator.kt     # Application-scoped actor + single active worker
     │       ├── PushJobStore.kt           # Atomic active/outbox/receipt persistence
-    │       ├── PushFilesWorker.kt        # Download, ZIP validation, extraction, apply
+    │       ├── PushFilesWorker.kt        # Job ownership, artifact format dispatch and cleanup
+    │       ├── ManifestStreamReceiver.kt # Verified per-file staging, Resume and atomic placement
     │       ├── PushExecutionGate.kt      # Duplicate/busy execution ownership
     │       ├── ConnectionScheduler.kt    # Connection-window state machine (host-JVM tested)
     │       ├── ConnectionAttemptPolicy.kt # Per-window manual/auto target policy (host-JVM tested)
@@ -1035,13 +1039,13 @@ documented in PR #82. `/ws/device` keeps compression enabled for device traffic.
 
 | Message type | Description |
 |---|---|
-| `REGISTER` | Sent on connect and again on the same socket when a provisional identity becomes Ready, or when a registered job-v1 client's durable Push state becomes available or unavailable (the server refreshes Push state in place and keeps the `session_id`). New clients set `identity_scheme: "styly_device_id_v1"`; `device_id` is the lowercase Provider GUID when ready, or `null` with `identity: {state: "provisional", status, diagnostic, mint_attempted}` otherwise. A client that supports Need attention power control also sends `capabilities: ["provisional_power_control_v1"]` on the provisional registration. `status` is `resolving`, `access_denied`, `io_error`, or `unsupported_api`; `diagnostic` is a single-line string bounded to 256 characters, and `mint_attempted` is a boolean indicating whether the provider attempted to create an ID (`false` while resolving). Scheme-less legacy clients send their serial as `device_id`. Canonical job-v1 registrations also send `process_instance_id` (UUIDv4), `capabilities: ["push_job_id_v1", "push_resume_v1"]` when durable Push state is available, `push_state.status` (`available` or `unavailable`), and `push_runtime.active` (exact active/interrupted identity, dispatch revision, phase, and validated offset or `null`). A missing durable file initializes empty; malformed receipt records preserve the file and report `unavailable` until repaired or restored; other unparseable state is deleted and reported once as `push_state.reset` (`reason`, single-line `detail`); read or save failures report `unavailable` while the client retries by itself (see [Push / Sync jobs](PUSH_JOBS.md#durable-state-recovery)). `unavailable` is never authoritative absence. Capability parsing is all-or-nothing: lists exceeding 32 entries or containing an invalid entry produce no capabilities. Capabilities are never inferred from a version number. |
+| `REGISTER` | Sent on connect and again on the same socket when a provisional identity becomes Ready, or when a registered job-v1 client's durable Push state becomes available or unavailable (the server refreshes Push state in place and keeps the `session_id`). New clients set `identity_scheme: "styly_device_id_v1"`; `device_id` is the lowercase Provider GUID when ready, or `null` with `identity: {state: "provisional", status, diagnostic, mint_attempted}` otherwise. A client that supports Need attention power control also sends `capabilities: ["provisional_power_control_v1"]` on the provisional registration. `status` is `resolving`, `access_denied`, `io_error`, or `unsupported_api`; `diagnostic` is a single-line string bounded to 256 characters, and `mint_attempted` is a boolean indicating whether the provider attempted to create an ID (`false` while resolving). Scheme-less legacy clients send their serial as `device_id`. Canonical job-v1 registrations also send `process_instance_id` (UUIDv4), `capabilities: ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"]` when durable Push state is available, `push_state.status` (`available` or `unavailable`), and `push_runtime.active` (exact active/interrupted identity, dispatch revision, phase, and validated offset or `null`). A missing durable file initializes empty; malformed receipt records preserve the file and report `unavailable` until repaired or restored; other unparseable state is deleted and reported once as `push_state.reset` (`reason`, single-line `detail`); read or save failures report `unavailable` while the client retries by itself (see [Push / Sync jobs](PUSH_JOBS.md#durable-state-recovery)). `unavailable` is never authoritative absence. Capability parsing is all-or-nothing: lists exceeding 32 entries or containing an invalid entry produce no capabilities. Capabilities are never inferred from a version number. |
 | `BATTERY_UPDATE` | New clients send battery telemetry after canonical `REGISTERED`. Fields: `level` (integer 0-100), `charging` (boolean), `timestamp` (epoch seconds). The server attributes the message to the current socket owner; new clients do not send `device_id`. |
 | `LAUNCH_RESULT` | Result of an app launch. Fields: `status` (`success`/`fail`), `package_name`, `error` (optional) |
 | `DELETE_APP_RESULT` | Result of a remote app uninstall — exactly one per `EXECUTE_UNINSTALL`. The client survives it, so this always arrives (unlike `SELF_UNINSTALL_RESULT`). Fields: `status` (`success`/`fail`), `package_name`, `error` (optional), `result_code` (optional), `startup_app_cleared` (optional; reports what the device did — the server decides from its own record, see below). See [Remote App Uninstall](#remote-app-uninstall). |
 | `REBOOT_RESULT` / `POWER_OFF_RESULT` | Acknowledgement of a power command. `status` is `accepted` (the client received it and flushed this before invoking the SDK — a successful reboot/shutdown tears down the socket first, so no `success` is ever sent) or `fail` (the SDK rejected the call, so the device stayed up to report it). Fields: `status`, `error` (optional), and `connection_id` for a provisional socket. Provisional results never carry `device_id`; the server forwards them only while that exact connection remains live. See [Remote Power Control](#remote-power-control). |
 | `INSTALL_RESULT` | Result of an APK install. Fields: `status` (`success`/`fail`), `apk_filename`, `result_code` (optional), `error` (optional) |
-| `DOWNLOAD_COMPLETE` | Install/legacy: the existing post-download signal. Job-v1 Push: an exact `job_id`, `attempt`, and `artifact_id` checkpoint emitted only after exact-size/basic ZIP/path validation; it **does not** release the network slot. |
+| `DOWNLOAD_COMPLETE` | Install/legacy: the existing post-download signal. Job-v1 Push: an exact `job_id`, `attempt`, and `artifact_id` checkpoint emitted after receiving the declared bytes; it **does not** release the network slot. |
 | `PUSH_JOB_ACCEPTED` / `PUSH_JOB_REJECTED` | Exact command acceptance after the client durably persists active state, or a duplicate-safe rejection (`device_busy`, `client_persistence_unavailable`, malformed identity, destination/artifact conflict). A persistence rejection keeps the MDM process alive but starts no worker. Fields include `job_id`, fixed `attempt=1`, and current phase/reason. |
 | `PUSH_TRANSFER_COMPLETE` | Job-v1 post-SHA-256 checkpoint. Fields: `job_id`, `attempt`, `artifact_id`, cumulative exact `received_size` including a validated resume prefix. It follows `PUSH_PHASE validating` and accepts an exact reconciling assignment if that phase was lost. |
 | `PUSH_PHASE` | Job-v1 phase transition. `phase=validating` carries `artifact_id` and is sent after all bytes arrive but before SHA-256; it releases the HTTP slot and stops the 60-second write watchdog. `phase=applying` follows artifact and destination validation. Both carry `job_id` and `attempt`. |
@@ -1063,7 +1067,7 @@ documented in PR #82. `/ws/device` keeps compression enabled for device traffic.
 | `EXECUTE_INSTALL` | Download and install an APK. Fields: `apk_url`, `apk_filename`, plus `full_sha256` + `cd_sha256` (reference hashes of the file being dispatched; present only when the APK is a local upload in `apks/`). The client verifies the download against `full_sha256` before installing; a **self**-update is refused outright when the hashes are absent. |
 | `REGISTERED` | Server acknowledgement after ownership/capability processing. Field: `session_id`. The client then enables command handling, starts battery telemetry, and replays its current durable interruption and pending terminal outbox. |
 | `REGISTERED_PROVISIONAL` | Acknowledges a provisional registration or status update. Fields: server-issued `connection_id`. After this ACK, a client with `provisional_power_control_v1` may accept only `EXECUTE_REBOOT` and `EXECUTE_POWER_OFF` carrying the same ID; battery telemetry, Push, and all other commands remain disabled until canonical registration completes. |
-| `EXECUTE_PUSH_FILES` | Push-job fields: `job_id`, fixed `attempt=1`, immutable per-device dispatch `revision`, immutable `artifact_id`, absolute `artifact_url` with an in-memory assignment `lease` token, exact size/SHA-256/strong-ETag metadata, destination, and server-derived `delete_extras`. Every job target must advertise `push_job_id_v1` and `push_resume_v1`, regardless of artifact size. A resumed command keeps the original dispatch revision and gets a new lease token. Commands without job-v1 identity are not admitted as job targets. Identity-less live Push commands are rejected. Safety-critical fields that are present require their exact JSON types. |
+| `EXECUTE_PUSH_FILES` | Push-job fields: `job_id`, fixed `attempt=1`, immutable per-device dispatch `revision`, immutable `artifact_id`, absolute `artifact_url` with an in-memory assignment `lease` token, exact size and strong ETag, plus manifest URL and manifest SHA-256 for new artifacts, destination, and server-derived `delete_extras`. Every job target must advertise `push_job_id_v1`, `push_resume_v1` and `push_manifest_v1`, regardless of artifact size. A resumed command keeps the original dispatch revision and gets a new lease token. Commands without job-v1 identity are not admitted as job targets. Identity-less live Push commands are rejected. Safety-critical fields that are present require their exact JSON types. |
 | `PUSH_RESULT_ACK` | Terminal-result disposition. Fields: exact identity, `accepted`, committed `revision` when a local canonical job exists, and on rejection `reason` plus `retryable`. The client retains retryable results; accepted or permanently rejected results leave the pending outbox while remaining in bounded dedupe receipts. |
 | `PUSH_RECONCILE_REQUEST` | Requests exact status for one or more `{job_id, attempt, artifact_id}` identities. It never directly clears a fence. |
 | `PUSH_RESUME_REJECTED` | Permanently rejects one exact interrupted resume identity (`job_id`, `attempt`, `artifact_id`, immutable dispatch `revision`). The client durably clears only that matching active record, removes its job-owned work, and replies with an `absent` reconciliation report. |
@@ -1079,7 +1083,7 @@ documented in PR #82. `/ws/device` keeps compression enabled for device traffic.
 | `DELETE_APP` | Uninstall an app from target devices (the console gates it behind a confirmation). Fields: `target_devices` (list of device IDs or `["*"]`; online devices only), `package_name`. STYLY-MDM's own packages are rejected — `RETIRE_DEVICE` is the only sanctioned way to remove the client. See [Remote App Uninstall](#remote-app-uninstall). |
 | `REBOOT_DEVICE` / `POWER_OFF_DEVICE` | Reboot or power off target devices (the console gates both behind a shared confirmation). Normal targets use `target_devices` (list of device IDs or `["*"]`; online devices only). Need attention targets use `target_connections` (a non-empty list of server-issued connection IDs) instead. The two fields cannot be combined; `target_connections` rejects empty arrays, duplicates, and wildcards, and never falls back to normal-device resolution. Only these two message types may contain `target_connections`. See [Remote Power Control](#remote-power-control). |
 | `INSTALL_APK` | Install an uploaded APK on target devices. Fields: `target_devices` (list of device IDs or `["*"]`), `apk_url`, `apk_filename` |
-| `PUSH_FILES` | Push-job flow: `job_id`, optional `target_devices` for scoped Resume, and optional opaque `request_id` for response correlation; the server reads mode, destination, and immutable artifact metadata from SQLite. Every target must support `push_job_id_v1`; the legacy job fallback is disabled. Identity-less requests receive an explicit error. |
+| `PUSH_FILES` | Push-job flow: `job_id`, optional `target_devices` for scoped Resume, and optional opaque `request_id` for response correlation; the server reads mode, destination, and immutable artifact metadata from SQLite. Every target must support manifest delivery. Identity-less requests receive an explicit error. |
 | `CANCEL_PUSH_JOB` | Withdraw unsuccessful candidates or persist cancellation for eligible paused/unresolved assignments. Fields: `job_id`, optional `target_devices` and opaque `request_id`; missing targets means all job assignments are considered. A live HTTP lease is revoked, while device ownership remains until exact cleanup or terminal evidence. |
 | `RETRY_PUSH_DEVICES` | Create a new job for explicitly selected unsuccessful online targets using the retained artifact. Fields: `job_id`, required nonempty `target_devices`, idempotent `client_request_id` bound to the source job and target set. Offline targets remain eligible. Requests without targets are rejected. Replaces `RETRY_FAILED_PUSH_JOB`, which is rejected; restart the server and reload consoles together. |
 | `RECONCILE_PUSH_DEVICE` | Re-requests exact reconciliation for a fenced device. Field: `device_id`. It cannot force-clear state or a fence without matching client/process evidence. |
@@ -1100,8 +1104,9 @@ documented in PR #82. `/ws/device` keeps compression enabled for device traffic.
 | `POST /api/apks` | Multipart upload with field `apk`. Returns `apk_url`, `apk_filename`, and `size`. |
 | `GET /apks/{filename}` | Serves uploaded APK files to devices on the LAN, and backs the console's top-bar client-APK download link (see the client-APK download note below). |
 | `POST /api/push-jobs` | Validate a canonical request and commit `job_id` + per-device rows before any upload bytes. `client_request_id` makes identical replay idempotent; conflicting reuse is 409. |
-| `POST /api/push-jobs/{job_id}/upload` | Job-owned multipart upload, measured limits, packaging, fsync + atomic immutable artifact publication, then `ready`. |
-| `GET /artifacts/{artifact_id}?lease=...` | DB-resolved immutable job-v1 ZIP with identity encoding, `Accept-Ranges: bytes`, stable SHA-256 strong ETag, and an in-memory token scoped to the assignment's transfer slot. Supports full `200`, open-ended `Range: bytes=N-` as `206`, exact-ETag `If-Match` failure `412`, and `416` with `Content-Range: bytes */T` for an unsatisfiable range. The job client never sends a range from a complete local file, so it always rejects `416`. A missing or revoked job-v1 token returns `409` with `X-Push-Lease-Status: revoked`; server restart invalidates all such tokens. An expired tombstoned identity remains unavailable and is never reused. |
+| `POST /api/push-jobs/{job_id}/upload` | The server checks each multipart file header for destination path conflicts and limits before appending its contents to the data file. It publishes the manifest and data together, then marks the job ready. |
+| `GET /artifacts/{artifact_id}/manifest?lease=...` | Get the immutable manifest under the job lease after local recovery. |
+| `GET /artifacts/{artifact_id}?lease=...` | DB-resolved immutable data file or retained ZIP with identity encoding, `Accept-Ranges: bytes`, stable SHA-256 strong ETag, and an in-memory token scoped to the assignment's transfer slot. Supports full `200`, open-ended `Range: bytes=N-` as `206`, exact-ETag `If-Match` failure `412`, and `416` with `Content-Range: bytes */T` for an unsatisfiable range. The job client never sends a range from a complete local file, so it always rejects `416`. A missing or revoked job-v1 token returns `409` with `X-Push-Lease-Status: revoked`; server restart invalidates all such tokens. An expired tombstoned identity remains unavailable and is never reused. |
 | `POST /api/bundles` | Removed upload flow: returns HTTP 410; use the Push job API. `/bundles/` is no longer served. |
 
 `POST /api/apks` returns the URL used by **Install APK**. When the upload request
@@ -1231,7 +1236,7 @@ device-reachable console address.
 > **Transfer throttling.** An `INSTALL_APK` or a `PUSH_FILES` targeting a large group
 > would otherwise make every device pull the file from the server at the same instant
 > and strain LAN/server bandwidth. The streamed APK upload limit is 4 GiB.
-> Push/Sync accepts up to 2 GiB of source files per job.
+> The default Push/Sync limits are 2 GiB of content and 5,000 files per job. See the [manifest settings](PUSH_JOBS.md#manifest-and-data-file).
 > The server owns a pool of **N** transfer slots
 > (`MDM_MAX_CONCURRENT_TRANSFERS` env var / `--max-concurrent-transfers` flag,
 > default **5**). Install, Push and Sync reserve a slot before command dispatch.
@@ -1290,9 +1295,9 @@ device-reachable console address.
 
 > **Push files: two actions, one transport.** The console creates a job, uploads
 > files to `POST /api/push-jobs/{job_id}/upload`, and dispatches with `PUSH_FILES`
-> carrying the job ID. The server packages the immutable artifact and supplies
-> assignment-scoped download authorization. The client verifies size and SHA-256,
-> extracts safely, and waits for the required durable `beforeApply` checkpoint
+> carrying the job ID. The server publishes a manifest and data file and supplies
+> assignment-scoped download authorization. The client verifies staged files as they arrive
+> and waits for the required durable `beforeApply` checkpoint
 > before destination mutation. Both actions use this execution path:
 >
 > | Console action | `delete_extras` | Semantics |
@@ -1302,32 +1307,28 @@ device-reachable console address.
 >
 > These are two console panels rather than one panel with a delete toggle so the
 > destructive operation has to be chosen **by name**. Only Sync Folder shows the
-> warning and requires the "extras will be deleted" confirmation.
+> warning and requires the "extras will be deleted" confirmation. That confirmation covers
+> the picked source, destination path, and selected devices. Changing any of them requires
+> confirmation again. Refreshing the device list with the same selection preserves it.
 >
-> The delete lives in exactly one place: `BundleSync.apply` in the client, gated on
-> `deleteExtras`. The server derives this flag from the canonical job mode; the
+> The client removes extra paths after placement when `deleteExtras` is true. The server derives this flag from the canonical job mode; the
 > client accepts `delete_extras` only as a JSON Boolean (default false when absent)
 > and rejects malformed live commands.
-> There is no standalone upload/download fallback.
-> `BundleSync` is deliberately Android-free so `app/src/test/.../BundleSyncTest.kt`
-> can prove both branches on the host JVM (`./gradlew :app:testProdDebugUnitTest`).
+> Host JVM tests cover manifest receipt and placement for both job modes.
 >
 > **Excluded from every bundle.** A folder pick drags along whatever the OS left in it —
 > a `.DS_Store` per directory, an `._name` AppleDouble sidecar per file once the folder has
 > been through a USB stick, `Thumbs.db`, `desktop.ini`. `PushRuntime.upload_handler`
 > drops these via `is_os_metadata` before anything is written to staging, so they never
-> reach the zip, never count against `MAX_BUNDLE_ENTRIES`, and never land on a device.
+> reach the manifest, never count against the configured entry limit, and never land on a device.
 > Matching is case-insensitive and applies to *any* path segment, so an excluded directory
 > (`.Spotlight-V100`, `__MACOSX`, `$RECYCLE.BIN`, `.Trash-1000`) takes its contents with it.
 >
 > The list is deliberately confined to files an OS creates on its own. `.git/`, Unity
 > `.meta` files, and dotfiles at large are uploaded as-is: silently dropping content a user
 > authored would be a worse failure than shipping an unwanted `.DS_Store`. An upload that is
-> *entirely* metadata is rejected with 400 rather than producing an empty bundle — a Sync
-> Folder given an empty bundle would wipe the destination. Since the console's pre-upload
-> file count comes from the browser and the post-upload count comes from the server, the
-> upload response returns `skipped_count` and the console logs what was excluded rather than
-> letting the two numbers silently disagree.
+> *entirely* metadata is rejected before publication. The uploaded job records the file
+> count and total bytes after filtering.
 >
 > Because a mirror deletes, and because the PICO ToBService exposes **no privileged
 > file-copy API**, two constraints apply to both actions and are enforced on the
@@ -1341,11 +1342,9 @@ device-reachable console address.
 >
 > Both actions reuse the per-device PROGRESS column, showing `Waiting…` →
 > `Transferring…` → `Validating…` → `Pushing…` / `Syncing…` → `✓ pushed` / `✓ synced`
-> (with the `+added ~updated -deleted` summary) / `✗ failed`. `Validating…` covers
-> SHA-256 verification, ZIP validation, and extraction; it has no percentage progress.
-> Download SHA-256 normally covers received buffers after successful writes, rather
-> than rereading stored bytes. A Resume in a new execution rehashes the complete
-> downloaded file during validation; hashing state is not persisted across executions.
+> (with the `+added ~updated -deleted` summary) / `✗ failed`. For manifest jobs each file
+> is hashed while receiving it. A new execution rechecks staged content before requesting
+> more data. `Validating…` has no percentage progress.
 > The current console derives these
 > states and the Push/Sync verb from each canonical `PUSH_JOBS_SNAPSHOT` /
 > `PUSH_JOB_UPDATED` assignment. The initial snapshot is a full replacement, so a

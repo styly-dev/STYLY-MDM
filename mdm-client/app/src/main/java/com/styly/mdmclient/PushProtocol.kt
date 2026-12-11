@@ -19,6 +19,7 @@ object PushProtocol {
     const val DURABLE_STATE_VERSION = 2
     const val CAP_PUSH_JOB_ID_V1 = "push_job_id_v1"
     const val CAP_PUSH_RESUME_V1 = "push_resume_v1"
+    const val CAP_PUSH_MANIFEST_V1 = "push_manifest_v1"
     const val ATTEMPT_V1 = 1
     const val PHASE_DOWNLOADING = "downloading"
     const val PHASE_VALIDATING = "validating"
@@ -40,18 +41,25 @@ object PushProtocol {
         val revision: Long = 0L,
         /** A strong HTTP ETag for the immutable artifact. Required for job-v1 wire commands. */
         val artifactEtag: String? = null,
+        val artifactFormat: String? = null,
+        val manifestUrl: String? = null,
+        val manifestSha256: String? = null,
     ) {
         val isJobV1: Boolean get() = jobId != null
         val identity: String get() = if (jobId != null) "$jobId:$attempt" else "legacy"
 
-        /** Exact execution fingerprint, excluding the replaceable artifact URL. */
-        fun sameExecution(other: Command): Boolean = copy(artifactUrl = other.artifactUrl) == other
+        /** Exact execution fingerprint, excluding the two lease-scoped download URLs. */
+        fun sameExecution(other: Command): Boolean =
+            copy(artifactUrl = other.artifactUrl, manifestUrl = other.manifestUrl) == other
 
         fun toJson(): JSONObject = JSONObject().apply {
             if (jobId != null) put("job_id", jobId)
             put("attempt", attempt)
             if (artifactId != null) put("artifact_id", artifactId)
             put("artifact_url", artifactUrl)
+            if (artifactFormat != null) put("artifact_format", artifactFormat)
+            if (manifestUrl != null) put("manifest_url", manifestUrl)
+            if (manifestSha256 != null) put("manifest_sha256", manifestSha256)
             if (artifactSize != null) put("artifact_size", artifactSize)
             if (artifactSha256 != null) put("artifact_sha256", artifactSha256)
             if (jobId != null) put("revision", revision)
@@ -232,12 +240,28 @@ object PushProtocol {
         if (artifactSha256 != null && !SHA256.matches(artifactSha256)) {
             throw malformed("artifact_sha256 must be 64 hexadecimal characters")
         }
-        if (jobId != null && (artifactSize == null || artifactSha256 == null)) {
-            throw malformed("job-v1 artifact size and SHA-256 are required")
-        }
         val revision = optionalLong(payload, "revision") ?: 0L
         if (revision < 0L) throw malformed("revision must be non-negative")
         val artifactEtag = optionalString(payload, "artifact_etag")?.also { validateStrongEtag(it) }
+        val format = optionalString(payload, "artifact_format")
+        val manifestUrl = optionalString(payload, "manifest_url")
+        val manifestSha256 = optionalString(payload, "manifest_sha256")?.lowercase()
+        when (format) {
+            CAP_PUSH_MANIFEST_V1 -> {
+                if (jobId == null || revision <= 0 || artifactSize == null || manifestUrl == null ||
+                    manifestSha256 == null || !SHA256.matches(manifestSha256) ||
+                    artifactEtag != "\"$manifestSha256\"" || artifactSha256 != null
+                ) throw malformed("incomplete or conflicting manifest artifact identity")
+                validateArtifactUrl(manifestUrl)
+            }
+            null -> {
+                if (manifestUrl != null || manifestSha256 != null) throw malformed("missing artifact_format")
+                if (jobId != null && (artifactSize == null || artifactSha256 == null)) {
+                    throw malformed("job-v1 artifact size and SHA-256 are required")
+                }
+            }
+            else -> throw malformed("unsupported artifact_format")
+        }
         return Command(
             jobId = jobId,
             attempt = attempt,
@@ -251,6 +275,9 @@ object PushProtocol {
             deleteExtras = strictBoolean(payload, "delete_extras", false),
             revision = revision,
             artifactEtag = artifactEtag,
+            artifactFormat = format,
+            manifestUrl = manifestUrl,
+            manifestSha256 = manifestSha256,
         )
     }
 

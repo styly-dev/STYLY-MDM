@@ -12,7 +12,7 @@ import java.util.zip.ZipFile
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 
-/** Blocking Push/Sync download, validation, extraction, and apply worker. */
+/** Receives, verifies and applies a Push/Sync assignment. */
 class PushFilesWorker internal constructor(
     private val hasExternalStorageAccess: () -> Boolean,
     private val attemptDirectoryProvider: (PushProtocol.Command) -> File,
@@ -59,7 +59,6 @@ class PushFilesWorker internal constructor(
             val key = command.jobId?.let { UUID.fromString(it).toString() } ?: "legacy"
             return File(downloads, "styly-mdm/.push-tmp/jobs/$key/${command.attempt}")
         }
-
     }
 
     data class Callbacks(
@@ -112,20 +111,12 @@ class PushFilesWorker internal constructor(
         var interruptionReason: String? = null
         val result = try {
             prepareResumableDirectory(command, work)
-            val bundle = download(command, work, callbacks.onValidationStart)
-            callbacks.onTransferComplete(bundle.length())
-            val staging = File(work, "staging")
-            validateAndExtract(bundle, staging)
-            callbacks.onValidated()
-            val destination = destinationProvider?.invoke(command.destPath)
-                ?: validateDestination(command.destPath)
-            if (!callbacks.beforeApply()) {
-                throw PushWorkerException(
-                    "client_persistence_unavailable",
-                    "Could not persist the applying phase before changing the destination",
-                )
+            val applied = if (command.artifactFormat == PushProtocol.CAP_PUSH_MANIFEST_V1) {
+                val destination = destinationProvider?.invoke(command.destPath) ?: validateDestination(command.destPath)
+                manifestReceiver.execute(command, work, destination, callbacks)
+            } else {
+                applyZip(command, work, callbacks)
             }
-            val applied = BundleSync.apply(staging, destination, command.deleteExtras)
             PushProtocol.Result(
                 jobId = command.jobId,
                 attempt = command.attempt,
@@ -161,10 +152,36 @@ class PushFilesWorker internal constructor(
         return Execution(outcome, work)
     }
 
+    private fun applyZip(command: PushProtocol.Command, work: File, callbacks: Callbacks): SyncResult {
+        val bundle = download(command, work, callbacks.onValidationStart)
+        callbacks.onTransferComplete(bundle.length())
+        val staging = File(work, "staging")
+        validateAndExtract(bundle, staging)
+        callbacks.onValidated()
+        val destination = destinationProvider?.invoke(command.destPath)
+            ?: validateDestination(command.destPath)
+        if (!callbacks.beforeApply()) {
+            throw PushWorkerException(
+                "client_persistence_unavailable",
+                "Could not persist the applying phase before changing the destination",
+            )
+        }
+        return BundleSync.apply(staging, destination, command.deleteExtras)
+    }
+
     fun cleanup(workDirectory: File) {
-        workDirectory.deleteRecursively()
+        deleteOwnedTree(workDirectory)
         val jobDirectory = workDirectory.parentFile
         if (jobDirectory?.listFiles()?.isEmpty() == true) jobDirectory.delete()
+    }
+
+    /** Remove job-owned entries without descending into symlinks on shared storage. */
+    private fun deleteOwnedTree(entry: File) {
+        if (!Files.isSymbolicLink(entry.toPath()) && entry.isDirectory) {
+            val children = entry.listFiles() ?: throw IOException("Could not inspect Push staging")
+            children.forEach(::deleteOwnedTree)
+        }
+        Files.deleteIfExists(entry.toPath())
     }
 
     /**
@@ -176,6 +193,9 @@ class PushFilesWorker internal constructor(
         val expected = resumeMetadataOf(command) ?: return 0L
         val work = attemptDirectoryProvider(command)
         if (readMetadata(File(work, "metadata.json")) != expected) return 0L
+        if (command.artifactFormat == PushProtocol.CAP_PUSH_MANIFEST_V1) {
+            return manifestReceiver.validatedResumeOffset(command, work)
+        }
         val completed = File(work, "artifact.zip")
         if (completed.isFile) {
             return if (completed.length() == expected.artifactSize) expected.artifactSize else 0L
@@ -284,8 +304,9 @@ class PushFilesWorker internal constructor(
         val revision: Long,
         val artifactId: String,
         val artifactSize: Long,
-        val artifactSha256: String,
+        val checksum: String,
         val artifactEtag: String,
+        val artifactFormat: String?,
     ) {
         fun toJson() = org.json.JSONObject().apply {
             put("job_id", jobId)
@@ -293,7 +314,12 @@ class PushFilesWorker internal constructor(
             put("revision", revision)
             put("artifact_id", artifactId)
             put("artifact_size", artifactSize)
-            put("artifact_sha256", artifactSha256)
+            if (artifactFormat == null) {
+                put("artifact_sha256", checksum)
+            } else {
+                put("artifact_format", artifactFormat)
+                put("manifest_sha256", checksum)
+            }
             put("artifact_etag", artifactEtag)
         }
     }
@@ -307,33 +333,39 @@ class PushFilesWorker internal constructor(
             command.revision,
             command.artifactId ?: return null,
             command.artifactSize ?: return null,
-            command.artifactSha256?.lowercase() ?: return null,
+            command.manifestSha256 ?: command.artifactSha256?.lowercase() ?: return null,
             command.artifactEtag ?: return null,
+            command.artifactFormat,
         )
     }
 
     private fun prepareResumableDirectory(command: PushProtocol.Command, work: File) {
         val expected = resumeMetadataOf(command)
             ?: throw PushWorkerException("artifact_identity_mismatch", "job-v1 identity is incomplete")
+        if (Files.isSymbolicLink(work.toPath())) {
+            throw PushWorkerException("validation_failed", "Push staging must be an ordinary directory")
+        }
         if (!work.exists() && !work.mkdirs()) {
             throw PushWorkerException("download_failed", "could not create resumable work directory")
         }
         if (readMetadata(File(work, "metadata.json")) != expected) {
-            work.listFiles()?.forEach { if (!it.deleteRecursively()) throw PushWorkerException("download_failed", "could not reset stale resumable work") }
+            work.listFiles()?.forEach(::deleteOwnedTree)
             writeMetadata(expected, work)
         }
     }
 
     private fun readMetadata(file: File): ResumeMetadata? {
-        if (!file.isFile) return null
+        if (Files.isSymbolicLink(file.toPath()) || !file.isFile || file.length() > 64 * 1024L) return null
         return try {
             val json = org.json.JSONObject(file.readText(Charsets.UTF_8))
             val etag = json.getString("artifact_etag")
             if (!PushProtocol.isStrongEtag(etag)) return null
+            val format = if (json.has("artifact_format")) json.getString("artifact_format") else null
             ResumeMetadata(
                 json.getString("job_id"), json.getInt("attempt"), json.getLong("revision"),
                 json.getString("artifact_id"), json.getLong("artifact_size"),
-                json.getString("artifact_sha256").lowercase(), etag,
+                json.getString(if (format == null) "artifact_sha256" else "manifest_sha256").lowercase(),
+                etag, format,
             )
         } catch (_: Exception) { null }
     }
@@ -451,6 +483,10 @@ class PushFilesWorker internal constructor(
         .readTimeout(DOWNLOAD_NO_PROGRESS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .build()
+
+    private val manifestReceiver by lazy {
+        ManifestStreamReceiver(resumableHttpClient, noProgressTimeoutMs, monotonicMillis, retryDelay)
+    }
 
     internal fun validateAndExtract(bundle: File, staging: File) {
         recreateDirectory(staging)

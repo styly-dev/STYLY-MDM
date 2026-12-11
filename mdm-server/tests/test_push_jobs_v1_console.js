@@ -60,6 +60,10 @@ class FakeElement {
     (this.listeners.get('click') || []).forEach((listener) => listener());
   }
 
+  dispatch(type) {
+    (this.listeners.get(type) || []).forEach((listener) => listener({ target: this }));
+  }
+
   remove() {
     if (this.parentNode) {
       const index = this.parentNode.children.indexOf(this);
@@ -378,6 +382,147 @@ function openIntegratedConsole(options = {}) {
     sendPush() { return panel.send(); },
   };
 }
+
+function openSyncPanel(options = {}) {
+  const harness = loadAdapter();
+  let requestId = 0;
+  const submissions = [];
+  const actions = window.__stylyPushJobsV1Actions;
+  window.__stylyPushJobsV1Actions = {
+    ...actions,
+    newSubmissionId() { requestId += 1; return 'request-' + requestId; },
+    releaseSubmission() { return true; },
+    submitPushJob(payload) {
+      submissions.push(payload);
+      if (options.failFirst && submissions.length === 1) return Promise.reject(new Error('temporary error'));
+      return Promise.resolve({ job_id: 'sync-job' });
+    },
+  };
+  const fields = Object.fromEntries(
+    ['folder', 'name', 'dest', 'confirm', 'send'].map(id => [id, new FakeElement('input')]),
+  );
+  fields.folder.files = [new File(['source'], 'file.txt', { lastModified: 1 })];
+  fields.dest.value = '/sdcard/Show-A';
+  let panel;
+  const context = vm.createContext({
+    window,
+    selectedIds: new Set(['D1', 'D2']),
+    document: { getElementById(id) { return fields[id]; } },
+    onlineTargets(ids) { return ids.slice(); },
+    formatBytes(value) { return String(value); },
+    addLog() {},
+    updateButtons() { if (panel) panel.refreshButton(true); },
+  });
+  vm.runInContext(consoleFunctionSource('createPushPanel'), context);
+  panel = vm.runInContext(
+    "createPushPanel({folderId:'folder',nameId:'name',destId:'dest',confirmId:'confirm'," +
+      "btnId:'send',verb:'Sync',deleteExtras:true,emptyLabel:'No folder'})",
+    context,
+  );
+  return {
+    ...harness,
+    context,
+    fields,
+    panel,
+    submissions,
+    confirm() {
+      fields.confirm.checked = true;
+      fields.confirm.dispatch('change');
+    },
+    select(ids) {
+      context.selectedIds = new Set(ids);
+      panel.refreshButton(true);
+    },
+    changeDestination(value) {
+      fields.dest.value = value;
+      fields.dest.dispatch('input');
+    },
+    setDestinationWithoutInput(value) { fields.dest.value = value; },
+    changeFolder(file) {
+      fields.folder.files = [file];
+      fields.folder.dispatch('change');
+    },
+  };
+}
+
+test('Sync delete consent is invalidated when its source, destination, or devices change', async () => {
+  const h = openSyncPanel();
+  h.confirm();
+  assert.equal(h.fields.confirm.checked, true);
+
+  h.select(['D2', 'D1']);
+  assert.equal(h.fields.confirm.checked, true, 're-rendering the same target set preserves consent');
+
+  h.changeDestination('/sdcard/Show-B');
+  assert.equal(h.fields.confirm.checked, false, 'changing destination clears consent');
+  assert.equal(await h.panel.send(), false, 'a programmatic send is blocked until consent is renewed');
+
+  h.confirm();
+  h.setDestinationWithoutInput('/sdcard/Show-A');
+  assert.equal(await h.panel.send(), false, 'direct send cannot reuse consent after Show-B → Show-A');
+  assert.equal(h.fields.confirm.checked, false, 'returning to Show-A does not restore cleared consent');
+  assert.equal(h.submissions.length, 0);
+
+  h.confirm();
+  h.changeFolder(new File(['replacement'], 'replacement.txt', { lastModified: 2 }));
+  assert.equal(h.fields.confirm.checked, false, 'changing source clears consent');
+
+  h.confirm();
+  h.select(['D2', 'D3']);
+  assert.equal(h.fields.confirm.checked, false, 'changing selected devices clears consent');
+
+  h.confirm();
+  h.select(['D1', 'D2']);
+  assert.equal(h.fields.confirm.checked, false, 'changing away and back still requires new consent');
+  assert.equal(await h.panel.send(), false);
+  assert.equal(h.submissions.length, 0, 'stale consent never reaches job submission');
+});
+
+test('Sync direct send detects an unreported destination change and renewed consent submits', async () => {
+  const h = openSyncPanel();
+  h.confirm();
+  h.setDestinationWithoutInput('/sdcard/Show-B');
+
+  assert.equal(await h.panel.send(), false);
+  assert.equal(h.fields.confirm.checked, false);
+  assert.equal(h.fields.send.disabled, true, 'a direct send refreshes the disabled button state');
+  assert.equal(h.submissions.length, 0);
+
+  h.confirm();
+  const result = await h.panel.send();
+  assert.equal(result.job_id, 'sync-job');
+  assert.equal(h.submissions.length, 1);
+  assert.equal(h.submissions[0].destPath, '/sdcard/Show-B');
+});
+
+test('Sync consent stays cleared after the destination changes away and back', async () => {
+  const h = openSyncPanel();
+  h.confirm();
+  h.changeDestination('/sdcard/Show-B');
+  assert.equal(h.fields.confirm.checked, false);
+  h.changeDestination('/sdcard/Show-A');
+
+  assert.equal(h.fields.confirm.checked, false);
+  assert.equal(await h.panel.send(), false);
+  assert.equal(h.submissions.length, 0);
+});
+
+test('Sync retries the same operation after a submission error with its consent intact', async () => {
+  const h = openSyncPanel({ failFirst: true });
+  h.confirm();
+
+  assert.equal(await h.panel.send(), false);
+  assert.equal(h.fields.confirm.checked, true);
+  assert.equal(h.submissions.length, 1);
+
+  assert.equal((await h.panel.send()).job_id, 'sync-job');
+  assert.equal(h.submissions.length, 2);
+  assert.equal(
+    h.submissions[1].clientRequestId,
+    h.submissions[0].clientRequestId,
+    'the same unchanged operation keeps its idempotency key across retries',
+  );
+});
 
 test('store snapshot renders upload failure, later Resume, and unresolved fence in real cells', {
   skip: !process.env.PUSH_LIFECYCLE_FIXTURES,
@@ -720,25 +865,31 @@ test('a terminal snapshot settles submission successfully when dispatch was acce
   }
 });
 
-test('Push panel keeps the selected files after create failure for retry', async () => {
-  const h = openIntegratedConsole({
-    fetch: async (url) => {
-      if (url === '/api/push-jobs') {
-        return new Response(JSON.stringify({ error: 'target device is not online' }), {
+for (const message of [
+  'target device is not online',
+  'Update the MDM client on Living Room, then try Push/Sync again.',
+  'target device cannot store Push state right now (free device storage and reboot it if this persists): D1',
+]) {
+  test('Push panel keeps the selection and shows the create error: ' + message, async () => {
+    const requests = [];
+    const h = openIntegratedConsole({
+      fetch: async (url) => {
+        requests.push(url);
+        return new Response(JSON.stringify({ error: message }), {
           status: 422,
           headers: { 'Content-Type': 'application/json' },
         });
-      }
-      throw new Error('unexpected URL: ' + url);
-    },
-  });
-  const selected = h.fields.files.files[0];
+      },
+    });
+    const selected = h.fields.files.files[0];
 
-  assert.equal(await h.sendPush(), false);
-  assert.equal(h.fields.files.files[0], selected);
-  assert.match(h.fields.name.textContent, /selection retained for retry/);
-  assert.ok(h.consoleLogs.some((line) => line.includes('target device is not online')));
-});
+    assert.equal(await h.sendPush(), false);
+    assert.deepEqual(requests, ['/api/push-jobs']);
+    assert.equal(h.fields.files.files[0], selected);
+    assert.equal(h.fields.name.textContent, 'Push failed. Selection retained. ' + message);
+    assert.ok(h.consoleLogs.some((line) => line.includes(message)));
+  });
+}
 
 test('target connectivity flaps during a lost upload response reuse the same request and artifact', async () => {
   let finishLostResponse;
@@ -1151,6 +1302,11 @@ test('canonical validation renders separately from transfer and apply for Push a
         context.pushTaskCellHtml('D1', harness.bridgeState.get('D1')),
         new RegExp(label), mode + ': ' + state,
       );
+      if (state === 'validating') {
+        const html = context.pushTaskCellHtml('D1', harness.bridgeState.get('D1'));
+        assert.match(html, /title="Checking files before placement"/);
+        assert.doesNotMatch(html, /extracting the bundle/);
+      }
     }
   }
 });

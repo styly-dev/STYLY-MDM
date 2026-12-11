@@ -72,21 +72,34 @@ async def _server_session():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("capabilities,accepted", [
-    (["push_job_id_v1", "push_resume_v1"], True),
-    (["push_job_id_v1"], False),
+@pytest.mark.parametrize("capabilities,accepted,label", [
+    (["push_job_id_v1", "push_resume_v1", "push_manifest_v1"], True, None),
+    (["push_job_id_v1", "push_resume_v1"], False, "Show A"),
+    (["push_job_id_v1"], False, None),
 ])
-async def test_push_job_targets_must_support_resume(capabilities, accepted):
+async def test_all_selected_devices_must_support_manifest_before_upload(capabilities, accepted, label):
     async with _server_session() as (test_server, session):
         base = f"http://{test_server.host}:{test_server.port}"
+        ready_id, ready = await _registered(
+            session, base, ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"],
+        )
         device_id, device = await _registered(session, base, capabilities)
-        async with session.post(base + "/api/push-jobs", json=_request(device_id)) as response:
+        if label:
+            server.device_registry[device_id]["label"] = label
+        request = _request(ready_id)
+        request["target_devices"].append(device_id)
+        async with session.post(base + "/api/push-jobs", json=request) as response:
             body = await response.json()
             if accepted:
                 assert response.status == 201
+                assert {target["device_id"] for target in body["targets"]} == {ready_id, device_id}
             else:
                 assert response.status == 422
-                assert "push_resume_v1" in body["error"]
+                assert body["error"] == (
+                    f"Update the MDM client on {label or device_id}, then try Push/Sync again."
+                )
+                assert "upload_url" not in body
+        await ready.close()
         await device.close()
 
 
@@ -102,7 +115,9 @@ async def test_unavailable_push_state_is_live_only_and_explained_on_create():
         assert "push_state_status" not in server.device_registry[device_id]
         async with session.post(base + "/api/push-jobs", json=_request(device_id)) as response:
             assert response.status == 422
-            assert "cannot store Push state" in (await response.json())["error"]
+            error = (await response.json())["error"]
+            assert "cannot store Push state" in error
+            assert "Update the MDM client" not in error
         await device.close()
 
 
@@ -112,7 +127,7 @@ async def test_push_state_reset_notice_reaches_admins():
         base = f"http://{test_server.host}:{test_server.port}"
         admin = await session.ws_connect(base + "/ws/admin")
         device_id, device = await _registered(
-            session, base, ["push_job_id_v1", "push_resume_v1"],
+            session, base, ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"],
             push_state={
                 "status": "available",
                 "reset": {"reason": "corrupt_state_discarded", "detail": "bad\njson"},
@@ -156,7 +171,7 @@ async def test_register_on_same_socket_refreshes_push_state_without_disconnect()
             "ip": "1.1.1.2",
             "version_code": 10,
             "version_name": "guid",
-            "capabilities": ["push_job_id_v1", "push_resume_v1"],
+            "capabilities": ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"],
             "process_instance_id": live.process_instance_id,
             "push_state": {"status": "available"},
             "push_runtime": {"active": None},

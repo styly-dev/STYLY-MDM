@@ -21,6 +21,9 @@ class PushTransferLease:
     last_progress: float
     accepted: bool = False
     started: bool = False
+    wait_for_manifest: bool = False
+    manifest_ready: bool = False
+    accepted_at: float | None = None
     task: asyncio.Task[Any] | None = None
     transport: Any = None
     claim_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -33,10 +36,13 @@ class PushTransferLeases:
         self._by_key: dict[TransferKey, PushTransferLease] = {}
         self._by_token: dict[str, PushTransferLease] = {}
 
-    def issue(self, key: TransferKey, artifact_id: str) -> PushTransferLease:
+    def issue(
+        self, key: TransferKey, artifact_id: str, *, wait_for_manifest: bool = False,
+    ) -> PushTransferLease:
         self.revoke_now(key)
         token = secrets.token_urlsafe(32)
         lease = PushTransferLease(key, artifact_id, token, time.monotonic())
+        lease.wait_for_manifest = wait_for_manifest
         self._by_key[key] = lease
         self._by_token[token] = lease
         return lease
@@ -50,6 +56,7 @@ class PushTransferLeases:
         lease = self._by_key.get(key)
         if lease is not None and lease.token == token and not lease.accepted:
             lease.accepted = True
+            lease.accepted_at = time.monotonic()
             if not lease.started:
                 lease.last_progress = time.monotonic()
 
@@ -98,7 +105,20 @@ class PushTransferLeases:
         if byte_count > 0:
             lease = self._by_token.get(token)
             if lease is not None:
+                if lease.wait_for_manifest and not lease.manifest_ready:
+                    # A data response can win the race with the manifest handler's
+                    # final callback. Once blob bytes flow, preparation is complete.
+                    lease.manifest_ready = True
                 lease.last_progress = time.monotonic()
+
+    def manifest_ready(self, token: str) -> None:
+        lease = self._by_token.get(token)
+        if lease is not None and lease.wait_for_manifest and not lease.manifest_ready:
+            lease.manifest_ready = True
+            lease.last_progress = time.monotonic()
+
+    def preparation_started_at(self, lease: PushTransferLease) -> float:
+        return lease.accepted_at if lease.accepted_at is not None else lease.last_progress
 
     def unclaim(self, token: str, task: asyncio.Task[Any]) -> None:
         lease = self._by_token.get(token)
