@@ -1927,11 +1927,38 @@ A reboot does not always close the client's socket cleanly — the server can st
 the pre-reboot WebSocket open (it only notices at the next 30 s heartbeat) when the
 rebooted client has already reconnected and re-registered. Two live connections then
 carry the same `device_id`. The server orders sockets when their WebSocket handlers
-start and keeps the latest owner's order for each device in memory, including after
-disconnect. When an older socket attempts its first registration or provisional
-promotion for that device, the server closes the socket with code 1001 (issue #120).
-The check and ownership update run without yielding. Registration refreshes on the
-owning socket keep their existing session, and later connections can take ownership.
+start (issue #120).
+
+Every `REGISTER` that claims or refreshes a device enters through one per-device
+**registration gate** (`_DeviceRegistrationGate.admit`). The gate covers a first
+registration, a provisional promotion and a refresh. It admits one registration at
+a time and makes two promises:
+
+1. **Handoff after acknowledgement.** The admitted registration installs
+   `devices[device_id]` without yielding. That is the only place ownership changes.
+   It then runs its Push state update and `REGISTERED` acknowledgement while still
+   holding the gate. The next connection becomes the owner only after that work has
+   finished.
+2. **Publication after a later failure.** When a SQLite write returns a snapshot,
+   the registration handler records it for publication. If a later write or the
+   `REGISTERED` acknowledgement fails, the handler still queues the recorded
+   snapshots for admin clients. For example, if storing a fence succeeds but
+   marking the job as failed raises an error, the handler still queues the
+   fence update. Cancellation after SQLite commits but before the handler receives
+   the snapshot can leave that update unpublished.
+
+The gate keeps the newest admitted connection order for each device in memory,
+including after disconnect. When an older socket tries a first registration or a
+provisional promotion, the gate rejects it and the server closes the socket with
+code 1001. A refresh is admitted only on the owning socket. A refresh from a
+superseded socket is ignored, and a refresh on the current socket keeps its session.
+The gate is released once the ACK has been sent and committed updates have been
+queued for publication. Deferred resume rejections, pending cancellations and
+reconciliation run outside the gate for the acknowledged session. A replacement
+can take ownership during these operations. An individual reconciliation send
+already in progress can still hold the Push device lock until its send timeout.
+After Push follow-up, the handler checks ownership before marking the device
+online, queuing configuration, and starting pending retire and self-update checks.
 
 `devices[device_id]["ws"]` is the connection that receives commands. Once a socket
 has registered, `device_ws_handler` uses `_owns_device()` to guard:
@@ -1941,7 +1968,7 @@ has registered, `device_ws_handler` uses `_owns_device()` to guard:
   device_id. Without it a leftover socket could release the live connection's transfer
   slot (`DOWNLOAD_COMPLETE`), forward a terminal result (`INSTALL_RESULT`,
   `PUSH_FILES_RESULT`), or consume a self-update verification — finishing the live
-  client's job behind its back. A first `REGISTER` uses the connection order check above.
+  client's job behind its back. `REGISTER` goes through the registration gate above.
 - **Teardown.** Only the current owner can remove the live registration, free
   transfer slots, drop the install-dispatch record, or fail a pending self-update
   verification. Registration removal and related synchronous cleanup happen before
