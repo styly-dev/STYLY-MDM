@@ -102,9 +102,14 @@ private class PreferenceRecordingReceipts(context: Context) : RecordingReceipts 
         }.toString()).commit()
     }
 
-    override fun reserveToggle(atMillis: Long): Boolean {
-        val previous = prefs.getLong("toggle_elapsed", 0)
-        if (recordingCooldownActive(previous, atMillis)) return false
-        return prefs.edit().putLong("toggle_elapsed", atMillis).commit()
+    override fun toggleSettling(atMillis: Long): Boolean =
+        recordingCooldownActive(prefs.getLong("toggle_elapsed", 0), atMillis)
+
+    override fun reserveToggle(atMillis: Long): Boolean =
+        prefs.edit().putLong("toggle_elapsed", atMillis).commit()
+
+    override fun releaseToggle() {
+        // If this write fails, the cooldown simply runs its full eight seconds.
+        prefs.edit().remove("toggle_elapsed").commit()
     }
 }

@@ -881,6 +881,14 @@ when at least one has a fresh recording state. Both actions are available for a
 mixed selection. **Refresh recording state** requests new observations without
 changing recording.
 
+The five-second background refresh keeps the last observation on screen, so
+Start/Stop stay available while it runs. A headset handles one request at a time:
+a Start/Stop click that lands during a refresh is held for that headset and sent
+when the refresh settles. If the refresh fails, or takes seven seconds, the held
+click is not sent and the log shows a `[SKIPPED]` line. After a failed Start/Stop
+the console reads the state again on the next one-second tick instead of waiting
+for the next refresh.
+
 Start/Stop sends the explicit desired state to each selected, eligible headset
 with a fresh known state. A headset already in that state returns a no-op.
 Offline, unsupported, busy, unknown, or stale devices are skipped and reported
@@ -911,7 +919,8 @@ Each `RECORDING_RESULT` contains `status` (`success` or `fail`), `state`
 canonical device ID and routes each result only to its requesting console.
 Pending operations are keyed by `(request_id, device_id)`. Responses must also
 match the action and original device socket. Stale results are discarded and
-commands are serialized independently on each headset. The server rejects reuse
+commands are serialized independently on each headset. A `success` result whose
+state contradicts the action settles the request as a failure. The server rejects reuse
 of a mutating `(request_id, device_id)` within a console connection. No command
 is retried automatically; disconnects and timeouts require refreshing native state.
 
@@ -928,12 +937,14 @@ before calling it and performs no operation when the requested state already
 matches. It persists the latest mutating request receipt before acting, retains
 that receipt across process restart, and never re-executes the same latest ID.
 A persisted eight-second cooldown prevents a second toggle during an interrupted
-or delayed transition; already-matching requests still return a no-op. A change
-requested shortly after Start/Stop can require waiting eight seconds before
-trying again. The cooldown uses elapsed realtime, so wall-clock corrections do
-not extend it; a reboot resets the native recording session. Native
-state is checked after the toggle for at least three seconds and for up to eight
-seconds. A process-wide busy guard prevents overlapping client calls. Request
+or unconfirmed transition; already-matching requests still return a no-op. A
+confirmed change releases the cooldown, so the opposite change can follow at once.
+After a change that was interrupted or not confirmed, a new change can require
+waiting eight seconds. The cooldown and a failed save report different messages,
+and the receipt records the actual reason. The cooldown uses elapsed realtime, so
+wall-clock corrections do not extend it; a reboot resets the native recording
+session. Native state is checked after the toggle for at least three seconds and
+for up to eight seconds. A process-wide busy guard prevents overlapping client calls. Request
 receipts are bounded to the latest request rather than a durable history/job
 queue; consoles generate a new ID for each deliberate action and never replay
 historical commands after reconnecting.

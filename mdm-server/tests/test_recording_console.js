@@ -162,3 +162,77 @@ test('a delayed status response has a fresh-action window before polling again',
   assert.equal(f.sent.length, 2);
   assert.equal(f.sent[1].action, 'status');
 });
+
+test('a background poll keeps the last state and the buttons available', () => {
+  const f = fixture(); f.control.tick(); f.result('one');
+  f.time += 5_000; f.control.tick();
+  assert.equal(f.sent.at(-1).action, 'status');
+  assert.equal(f.elements.recordingState.textContent, 'one: Stopped');
+  assert.equal(f.elements.btnRecordingStart.disabled, false);
+  // The observation still expires if the poll goes unanswered.
+  f.time += 2_000; f.control.tick();
+  assert.equal(f.elements.btnRecordingStart.disabled, true);
+  assert.match(f.elements.recordingState.textContent, /stale/);
+});
+
+test('a click during a background poll is sent when the poll settles', () => {
+  const f = fixture(['one', 'two']); f.control.tick(); f.result('one'); f.result('two');
+  f.time += 5_000; f.control.tick(); const poll = f.sent.at(-1);
+  f.result('one', {}, poll);
+  f.elements.btnRecordingStart.click();
+  // Only the settled headset is sent now; the other waits for its own poll.
+  assert.deepEqual(f.sent.at(-1).target_devices, ['one']);
+  assert.equal(f.sent.at(-1).action, 'start');
+  assert.match(f.elements.recordingState.textContent, /two: Waiting for start/);
+  assert.equal(f.elements.btnRecordingStart.disabled, true);
+  f.elements.btnRecordingStop.click();
+  assert.equal(f.sent.length, 3);
+  f.result('two', {}, poll);
+  assert.deepEqual(f.sent.at(-1).target_devices, ['two']);
+  assert.equal(f.sent.at(-1).action, 'start');
+  assert.notEqual(f.sent.at(-1).request_id, f.sent.at(-2).request_id);
+  f.result('two', {state: 'recording', changed: true});
+  assert.match(f.elements.recordingState.textContent, /two: Recording/);
+  assert.equal(f.sent.filter(m => m.action === 'start').length, 2);
+});
+
+test('a held click is reported and never sent when its poll fails or stalls', () => {
+  const f = fixture(['one', 'two']); f.control.tick(); f.result('one'); f.result('two');
+  f.time += 5_000; f.control.tick(); const poll = f.sent.at(-1);
+  f.elements.btnRecordingStart.click();
+  assert.equal(f.sent.at(-1), poll);
+  f.result('one', {status: 'fail', state: 'unknown', detail: 'Native state unavailable'}, poll);
+  assert.match(f.logs.at(-1)[0], /\[SKIPPED\] Recording start on one: Native state unavailable/);
+  f.time += 7_000; f.control.tick();
+  assert.match(f.logs.at(-1)[0], /\[SKIPPED\] Recording start on two: .*not sent/);
+  f.result('two', {}, poll);
+  assert.equal(f.sent.filter(m => m.action === 'start').length, 0);
+  assert.equal(f.logs.length, 2);
+});
+
+test('a held click is dropped on disconnection', () => {
+  const f = fixture(); f.control.tick(); f.result('one');
+  f.time += 5_000; f.control.tick();
+  f.elements.btnRecordingStart.click();
+  f.connected = false; f.control.disconnected();
+  assert.match(f.logs.at(-1)[0], /\[SKIPPED\] Recording start on one: Disconnected/);
+  f.connected = true; f.time += 1_000; f.control.tick(); f.result('one');
+  assert.equal(f.sent.filter(m => m.action === 'start').length, 0);
+});
+
+test('a failed change is followed by a state read on the next tick', () => {
+  const f = fixture(); f.control.tick(); f.result('one');
+  f.elements.btnRecordingStart.click();
+  f.result('one', {status: 'fail', state: 'unknown', detail: 'Previous recording change is still settling'});
+  assert.match(f.elements.recordingState.textContent, /still settling/);
+  f.time += 1_000; f.control.tick();
+  assert.equal(f.sent.at(-1).action, 'status');
+  f.result('one');
+  assert.equal(f.elements.recordingState.textContent, 'one: Stopped');
+  assert.equal(f.elements.btnRecordingStart.disabled, false);
+  // A failed status read keeps the five-second polling interval.
+  f.time += 5_000; f.control.tick(); const count = f.sent.length;
+  f.result('one', {status: 'fail', state: 'unknown', detail: 'Native state unavailable'});
+  f.time += 1_000; f.control.tick();
+  assert.equal(f.sent.length, count);
+});

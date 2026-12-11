@@ -27,7 +27,11 @@ internal data class RecordingResult(
 internal interface RecordingReceipts {
     fun find(requestId: String): Pair<String, RecordingResult>?
     fun save(requestId: String, action: String, result: RecordingResult): Boolean
+    /** True while an earlier toggle that was never confirmed may still be in progress. */
+    fun toggleSettling(atMillis: Long): Boolean
     fun reserveToggle(atMillis: Long): Boolean
+    /** The transition is known to be over, so the next change need not wait. */
+    fun releaseToggle()
 }
 
 /** One caller at a time. Persist before the vendor toggle, and never retry it. */
@@ -56,22 +60,7 @@ internal class RecordingControl(
                 !active() -> RecordingResult("fail", detail = "Command connection is no longer active")
                 state == RecordingState.UNKNOWN -> RecordingResult("fail", detail = "Native recording state unavailable; no change sent")
                 state == desired -> RecordingResult("success", state)
-                else -> {
-                    if (!receipts.reserveToggle(now())) {
-                        return RecordingResult("fail", detail = "Recording change is still settling or could not be saved; wait eight seconds and refresh state")
-                    }
-                    if (!active()) return RecordingResult("fail", detail = "Command connection is no longer active")
-                    toggle()
-                    val started = now()
-                    var observed = RecordingState.UNKNOWN
-                    while (now() - started < 8_000) {
-                        sleep(250)
-                        observed = readState()
-                        if (now() - started >= 3_000 && observed == desired) break
-                    }
-                    if (observed == desired) RecordingResult("success", observed, changed = true)
-                    else RecordingResult("fail", detail = "Recording change could not be confirmed; refresh state and check the headset")
-                }
+                else -> change(desired)
             }
         } catch (_: Exception) {
             RecordingResult("fail", detail = "Recording control failed; refresh state and check the headset")
@@ -79,6 +68,34 @@ internal class RecordingControl(
         // If this save fails, the durable interrupted receipt still prevents replay.
         receipts.save(requestId, action, result)
         return result
+    }
+
+    private fun change(desired: RecordingState): RecordingResult {
+        val reserved = now()
+        if (receipts.toggleSettling(reserved)) {
+            return RecordingResult("fail", detail = "An earlier recording change is still settling; wait eight seconds and refresh state")
+        }
+        if (!receipts.reserveToggle(reserved)) {
+            return RecordingResult("fail", detail = "Unable to save the recording change; no change sent")
+        }
+        if (!active()) {
+            receipts.releaseToggle()
+            return RecordingResult("fail", detail = "Command connection is no longer active")
+        }
+        toggle()
+        val started = now()
+        var observed = RecordingState.UNKNOWN
+        while (now() - started < 8_000) {
+            sleep(250)
+            observed = readState()
+            if (now() - started >= 3_000 && observed == desired) break
+        }
+        if (observed != desired) {
+            return RecordingResult("fail", detail = "Recording change could not be confirmed; refresh state and check the headset")
+        }
+        // The cooldown only guards a transition that was interrupted or never confirmed.
+        receipts.releaseToggle()
+        return RecordingResult("success", observed, changed = true)
     }
 
     private fun status(): RecordingResult = try {

@@ -93,7 +93,6 @@ async def test_concurrent_requests_and_stale_results(setup_control):
     assert len(device.sent) == 1
     await c.consume(device, "headset", result(request_id="b" * 32), devices)
     await c.consume(device, "headset", result(action="stop"), devices)
-    await c.consume(device, "headset", result(state="stopped"), devices)
     await c.consume(device, "headset", result(status="accepted"), devices)
     replacement = Socket()
     await c.consume(replacement, "headset", result(), devices)
@@ -103,6 +102,23 @@ async def test_concurrent_requests_and_stale_results(setup_control):
     await c.disconnected(device)
     assert admin.sent[-1]["status"] == "fail"
     assert c.pending == {}
+
+
+@pytest.mark.parametrize("action, state", [
+    ("start", "stopped"), ("start", "unknown"), ("stop", "recording"), ("status", "unknown"),
+])
+@pytest.mark.asyncio
+async def test_success_with_mismatched_state_settles_as_failure(setup_control, action, state):
+    c, admin, device, devices = setup_control
+    await c.dispatch(admin, request(action=action), devices)
+    await c.consume(device, "headset", result(action=action, state=state, detail="private"), devices)
+    assert c.pending == {}
+    reply = admin.sent[-1]
+    assert (reply["status"], reply["state"], reply["changed"]) == ("fail", "unknown", False)
+    assert "does not match the request" in reply["detail"]
+    # The settled request is not answered a second time by its timeout.
+    await asyncio.sleep(0)
+    assert len(admin.sent) == 1
 
 
 @pytest.mark.asyncio

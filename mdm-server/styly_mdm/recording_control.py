@@ -125,17 +125,21 @@ class RecordingRequests:
         status = data.get("status")
         if state not in ("recording", "stopped", "unknown") or status not in ("success", "fail"):
             return
+        detail = data.get("detail")
+        detail = detail[:300] if isinstance(detail, str) else ""
         if status == "success" and (state == "unknown" or
                 (pending["action"] == "start" and state != "recording") or
                 (pending["action"] == "stop" and state != "stopped")):
-            return
+            # This is the headset's answer to this request, so settle it now
+            # instead of leaving the console to a generic timeout.
+            status, state = "fail", "unknown"
+            detail = "Headset reported a state that does not match the request; refresh state and check the headset"
         self.pending.pop(key)
         pending["timeout"].cancel()
         pending["send_task"].cancel()
-        detail = data.get("detail")
         await self._reply(pending["admin"], request_id, device_id, pending["action"],
                           status=status, state=state, changed=status == "success" and data.get("changed") is True,
-                          detail=detail[:300] if isinstance(detail, str) else "")
+                          detail=detail)
 
     async def disconnected(self, socket):
         for key, pending in list(self.pending.items()):
