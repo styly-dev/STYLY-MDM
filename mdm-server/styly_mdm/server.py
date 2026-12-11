@@ -26,6 +26,7 @@ import zipfile
 from collections.abc import Awaitable
 from dataclasses import dataclass, field, replace
 from ipaddress import ip_address
+from itertools import count
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -210,8 +211,10 @@ MAX_DEVICE_IP_LEN = 64
 MAX_VERSION_NAME_LEN = 64
 MAX_IDENTITY_DIAGNOSTIC_LEN = 256
 
-# Connected devices: device_id -> {ws, device_id, model, ip, status, startup_app, battery}
+# Connected devices: device_id -> live connection and device state.
 devices: dict[str, dict] = {}
+_device_connection_order = count()
+_LAST_DEVICE_CONNECTION_ORDERS = web.AppKey("last_device_connection_orders", dict)
 
 # One entry per live, not-yet-identified socket. This collection is intentionally
 # absent from every persistence path; its connection_id is live-connection scoped
@@ -2368,8 +2371,8 @@ def _owns_device(device_id: str | None, ws: web.WebSocketResponse) -> bool:
     A reboot does not always close the client's socket cleanly, so the server can
     still hold the pre-reboot connection open (it only notices at the next
     heartbeat) when the rebooted client has already reconnected and re-registered.
-    Both sockets then carry the same device_id, and the newest REGISTER is the
-    owner: ``devices[device_id]["ws"]`` is where commands are sent, so it is also
+    The newer socket takes ownership when it registers.
+    ``devices[device_id]["ws"]`` is where commands are sent, so it is also
     the only connection allowed to mutate that device's state or tear it down
     (#70).
     """
@@ -2463,6 +2466,9 @@ async def _complete_device_registration(
 
 async def device_ws_handler(request: web.Request) -> web.StreamResponse:
     ws = _websocket_response_factory(heartbeat=30)
+    # Order sockets before the handshake can yield. REGISTER can arrive much later.
+    connection_order = next(_device_connection_order)
+    last_connection_orders = request.app[_LAST_DEVICE_CONNECTION_ORDERS]
     await ws.prepare(request)
     log.info("Device WebSocket connected from %s", request.remote)
 
@@ -2482,12 +2488,12 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
 
                 msg_type = data.get("type")
 
-                # A newer REGISTER has taken ownership of this device_id, so this
+                # A newer connection has taken ownership of this device_id, so this
                 # socket is a leftover from a reboot the server has not noticed yet.
                 # It must not advance or settle any per-device state — releasing a
                 # transfer slot or forwarding a terminal result from here would
                 # finish the *live* connection's job behind its back (#70). REGISTER
-                # is the one exception: that is how a connection claims ownership.
+                # is handled separately to check connection order at first claim.
                 if msg_type != "REGISTER" and device_id and not _owns_device(device_id, ws):
                     log.info("Ignoring %s from superseded connection: %s",
                              msg_type, device_id)
@@ -2570,14 +2576,21 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                         break
 
                     new_device_id = registration["device_id"]
+                    if connection_order < last_connection_orders.get(new_device_id, -1):
+                        log.info("Rejecting registration from superseded connection: %s", new_device_id)
+                        await ws.close(
+                            code=WSCloseCode.GOING_AWAY,
+                            message=b"Superseded by a newer connection",
+                        )
+                        break
                     model = registration["model"]
                     ip = registration["ip"]
                     startup_app = registration["startup_app"]
                     version_code = registration["version_code"]
                     version_name = registration["version_name"]
                     prev = device_registry.get(new_device_id, {})
-                    # Promotion is one synchronous mutation: no task can observe this
-                    # socket in both the provisional and canonical collections.
+                    # Claim ownership without yielding, including provisional promotion.
+                    # Keep the last owner's order even after the live entry is removed.
                     promoted_from_provisional = provisional_connections.pop(ws, None) is not None
                     device_id = new_device_id
                     socket_identity_kind = kind
@@ -2605,6 +2618,7 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                     reports = _reported_device_state(data, entry)
                     entry.update(reports)
                     persisted_reports = {key: value for key, value in reports.items() if key != "current_wifi"}
+                    last_connection_orders[device_id] = connection_order
                     devices[device_id] = entry
                     device_registry[device_id] = {
                         **prev,
@@ -4398,6 +4412,7 @@ def create_app() -> web.Application:
     app[_ADMIN_HOSTS] = _configured_admin_hosts()
     app[_LOGGED_REJECTED_HOSTS] = set()
     app[_CONFIGURATION_PUBLICATIONS] = set()
+    app[_LAST_DEVICE_CONNECTION_ORDERS] = {}
     app.cleanup_ctx.append(_map_staging_cleanup)
     app.on_cleanup.append(_stop_configuration_publications)
     app.on_cleanup.append(_flush_telemetry)
