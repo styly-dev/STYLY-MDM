@@ -32,14 +32,25 @@ internal class BrowserRequestGate<T> {
         return true
     }
 
-    fun take(token: String?, now: Long): T? {
+    /** An expired request is consumed too; [onExpired] lets its owner report the timeout. */
+    fun take(token: String?, now: Long, onExpired: (T) -> Unit = {}): T? {
         val request = pending ?: return null
         if (request.first != token) return null
         pending = null
-        return request.third.takeIf { now < request.second }
+        if (now < request.second) return request.third
+        onExpired(request.third)
+        return null
     }
 
     fun clear() { pending = null }
+
+    /** Drop a pending request that matches [stale]; returns whether one was dropped. */
+    fun clearIf(stale: (T) -> Boolean): Boolean {
+        val request = pending ?: return false
+        if (!stale(request.third)) return false
+        pending = null
+        return true
+    }
 
     fun matches(token: String?): Boolean = pending?.first == token && pending != null
 }

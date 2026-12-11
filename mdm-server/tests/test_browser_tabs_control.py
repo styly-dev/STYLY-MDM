@@ -106,6 +106,34 @@ async def test_missing_adb_and_invalid_targets_do_not_start_adapter():
 
 
 @pytest.mark.asyncio
+async def test_running_close_keeps_a_reconnected_headset_busy():
+    control, adapter, device, admin = setup()
+    control.devices["device"]["capabilities"] = ["open_url_v1"]
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def blocked():
+        started.set()
+        await release.wait()
+        return {"status": "confirmed", "message": "No tabs remain.", "closed_tabs": 0, "remaining_tabs": 0}
+
+    adapter.outcomes["device"] = blocked
+    await control.start(admin, request(), operation="CLOSE_BROWSER_TABS")
+    await asyncio.wait_for(started.wait(), 1)
+    # The ADB operation outlives the socket it started on, so the slot stays reserved.
+    control.devices["device"] = {**control.devices["device"], "ws": Socket()}
+    retry = "22222222-2222-4222-8222-222222222222"
+    for operation in ("OPEN_URL", "CLOSE_BROWSER_TABS"):
+        await control.start(admin, request(request_id=retry), operation=operation)
+        await asyncio.sleep(0)
+        assert admin.sent[-1]["type"] == operation + "_RESULT" and admin.sent[-1]["code"] == "busy"
+    assert len(adapter.calls) == 1
+    release.set()
+    await asyncio.gather(*list(control.send_tasks))
+    assert admin.sent[-1]["status"] == "confirmed" and admin.sent[-1]["request_id"] == request()["request_id"]
+    assert not control.pending
+
+
+@pytest.mark.asyncio
 async def test_open_and_close_share_lock_and_client_result_cannot_settle_close():
     control, adapter, device, admin = setup()
     control.devices["device"]["capabilities"] = ["open_url_v1"]

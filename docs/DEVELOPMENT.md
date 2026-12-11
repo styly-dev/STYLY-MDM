@@ -115,10 +115,16 @@ in-flight request per headset, and accepts each result only from that headset's
 original, current registered socket. Single-target requests retain the same wire
 format. Wildcards and an empty target list are rejected. An invalid URL or target
 list fails the request without dispatch; eligibility and transport failures are
-reported per device. A stalled socket send is bounded to five seconds independently
+reported per device. Server validation also applies the client parser's rules: it
+rejects `" < > ^ { | }` and backticks, brackets outside an IPv6 host, and `#`
+inside the fragment, so no headset receives an address it would refuse. A stalled
+socket send is bounded to five seconds independently
 of peers. Pending slots are reserved synchronously; owned background send tasks keep
 the admin connection responsive to subsequent commands and are cancelled on shutdown.
 Unconfirmed requests expire after 18 seconds and are never retried automatically.
+A launch still waiting on a replaced socket cannot be confirmed. The next request
+for the reconnected headset releases it and reports it as unconfirmed. A running
+Close All Tabs keeps its slot, because its ADB operation continues after a reconnect.
 Only static result messages reach the console; URLs and exception details are not
 logged, persisted, or included in results. URL transport uses the existing trusted
 LAN connection, which is not encrypted by default.
@@ -135,8 +141,10 @@ Android validates again. `BrowserLaunchRequests` creates a random one-shot token
 and calls PICO `pbsStartActivity` to open `BrowserLaunchActivity`. Only the token is
 passed in vendor extras; the URL and original connection remain in private memory
 with a 12-second expiry. The exported activity rejects unsolicited, expired, and
-consumed tokens. Process loss, service destruction, and socket replacement
-invalidate pending navigation. Delayed timeout callbacks cannot clear newer work.
+consumed tokens. An expired token consumed by a late resume reports `timeout`.
+Process loss, service destruction, and socket replacement invalidate pending
+navigation, and a request left by a replaced socket does not block the next one.
+Delayed timeout callbacks cannot clear newer work.
 
 The activity waits for `onResume` before opening the browser, avoiding Android's
 background activity restrictions on direct service launches. It resolves
@@ -201,7 +209,9 @@ an experience and discard unsaved page state, but does not clear cookies, login
 sessions, bookmarks, history, downloads, or other browser storage. No `pm clear`
 or force-stop fallback is used. HTTP redirects are rejected, responses are capped
 at 1 MiB, and page titles/URLs are never returned, logged, or persisted. Each request
-removes only its own temporary forward, including on failure/cancellation.
+removes only its own temporary forward, including on failure/cancellation and when
+ADB adds warning lines to the allocation reply. Removal is best effort: a failed
+removal does not replace the tab result or the cancellation.
 
 | Direction | Message | Fields / behavior |
 |---|---|---|

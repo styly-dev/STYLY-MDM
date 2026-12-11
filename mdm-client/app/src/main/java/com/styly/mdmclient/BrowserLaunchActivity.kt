@@ -78,6 +78,12 @@ internal object BrowserLaunchRequests {
             if (url == null) { reply("invalid_url"); return@post }
             val token = UUID.randomUUID().toString()
             val request = Request(url, command::isActive, ::reply)
+            // A request from a replaced command socket can never report its result,
+            // so it must not keep the new socket busy.
+            if (gate.clearIf { !it.isActive() }) {
+                timeout?.let(main::removeCallbacks)
+                timeout = null
+            }
             if (!gate.offer(token, SystemClock.elapsedRealtime() + 12_000, request)) {
                 reply("busy")
                 return@post
@@ -108,7 +114,10 @@ internal object BrowserLaunchRequests {
 
     fun take(token: String?): Request? {
         if (!gate.matches(token)) return null
-        val request = gate.take(token, SystemClock.elapsedRealtime())
+        // The expiry clock keeps running during sleep but the delayed callback does
+        // not, so a late resume can consume an expired request before the callback
+        // fires. Report the timeout here because the callback is removed below.
+        val request = gate.take(token, SystemClock.elapsedRealtime()) { it.complete("timeout") }
         timeout?.let(main::removeCallbacks)
         timeout = null
         return request

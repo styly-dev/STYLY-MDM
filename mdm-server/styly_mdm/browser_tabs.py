@@ -173,9 +173,9 @@ class BrowserTabs:
                 port = await allocation
             except Exception:
                 raise asyncio.CancelledError() from None
-        if not port.isdigit() or not 1 <= int(port) <= 65535:
-            raise RuntimeError("Could not create the temporary browser connection.")
         try:
+            if not port.isdigit() or not 1 <= int(port) <= 65535:
+                raise RuntimeError("Could not create the temporary browser connection.")
             if cancelled:
                 raise asyncio.CancelledError()
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5), trust_env=False) as session:
@@ -206,14 +206,25 @@ class BrowserTabs:
                 return {"status": "confirmed" if complete else "partial", "closed_tabs": closed,
                         "remaining_tabs": len(remaining), "message": message}
         finally:
-            # Remove only this request's dynamically allocated forward, including on cancellation.
-            await self.command("-s", address, "forward", "--remove", "tcp:" + port, timeout=5)
+            await self.remove_forward(address, port)
+
+    async def remove_forward(self, address, allocation):
+        # Remove only this request's dynamically allocated forward, including on
+        # cancellation. ADB merges warnings into the reply, so recover the port
+        # from its own line even when the reply failed validation.
+        for port in re.findall(r"(?m)^[ \t]*([0-9]{1,5})[ \t\r]*$", allocation):
+            if not 1 <= int(port) <= 65535:
+                continue
+            try:
+                await self.command("-s", address, "forward", "--remove", "tcp:" + port, timeout=5)
+            except (OSError, RuntimeError, asyncio.TimeoutError):
+                # Cleanup is best effort: it must not replace the tab result or a cancellation.
+                pass
 
     async def resolve_browser(self, address):
-        # Resolve without a URL: `am`'s --selector parsing can attach the URL
-        # to MAIN/APP_BROWSER, which PICO's launcher activity cannot handle.
-        # Use the discovered package with VIEW so Android chooses its URL entry
-        # point (IntentDispatcher on PICO), not its launcher activity (Main).
+        # Resolve the default browser package without a URL. Its main process owns
+        # the DevTools socket, and browser_socket relaunches it with
+        # MAIN/APP_BROWSER restricted to this package when it is not running.
         try:
             output = await self.command("-s", address, "shell", shlex.join([
                 "cmd", "package", "resolve-activity", "--brief", "--user", "current",

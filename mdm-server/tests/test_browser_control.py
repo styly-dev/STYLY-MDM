@@ -46,6 +46,8 @@ def request(**changes):
 @pytest.mark.parametrize("url", [
     "https://example.com/a?q=one%26two&token=secret#part", "http://192.168.1.20:8811/",
     "http://[::1]:8080/", "HTTP://example.com/", "https://例え.jp/hello",
+    # An empty port and brackets in the query are accepted by the client too.
+    "http://example.com:/", "https://example.com/?ids[]=1&ids[]=2#a?b/c",
 ])
 def test_preserves_valid_url(url):
     assert validate_browser_url(url) == url
@@ -58,6 +60,10 @@ def test_preserves_valid_url(url):
     "https://example.com ", "https://example.com:0/", "https://example.com:65536/",
     "https://example.com:bad/", "https://", "https://example.com/\x7f", "https://example.com/\u00a0",
     "https://example.com/%xx", "https://example.com/" + "a" * 4096,
+    # The client's java.net.URI parser rejects these, so every headset would refuse them.
+    "https://example.com/a|b", "https://example.com/?q={secret}", 'https://example.com/?q="secret"',
+    "https://example.com/<secret>", "https://example.com/a^b", "https://example.com/a`b",
+    "https://example.com/a[0]", "https://example.com/#a#b",
 ])
 def test_rejects_invalid_url_without_echoing_it(url):
     with pytest.raises(ValueError) as error:
@@ -115,6 +121,30 @@ async def test_busy_requests_and_wrong_or_stale_results_do_not_settle():
     control.devices["device"]["ws"] = Socket()
     await control.receive(device, "device", {"request_id": REQUEST, "code": "requested"})
     assert "device" in control.pending
+    await control.close()
+
+
+@pytest.mark.asyncio
+async def test_reconnected_headset_is_not_kept_busy_by_its_replaced_socket():
+    control, device, admin = setup_control()
+    other_admin, reconnected = Socket(), Socket()
+    retry = "22222222-2222-4222-8222-222222222222"
+    await start_and_flush(control, admin, request())
+    control.devices["device"] = {**control.devices["device"], "ws": reconnected}
+    await start_and_flush(control, other_admin, request(request_id=retry))
+    assert [(m["type"], m["request_id"], m["code"]) for m in admin.sent[1:]] == [
+        ("OPEN_URL_RESULT", REQUEST, "timeout")]
+    assert reconnected.sent == [{"type": "EXECUTE_OPEN_URL", "request_id": retry, "url": request()["url"]}]
+    assert control.pending["device"]["request_id"] == retry
+    # The replaced socket can settle neither the released request nor the retry.
+    await control.receive(device, "device", {"request_id": REQUEST, "code": "requested"})
+    await control.receive(device, "device", {"request_id": retry, "code": "requested"})
+    assert len(admin.sent) == 2 and "device" in control.pending
+    await control.receive(reconnected, "device", {"request_id": retry, "code": "requested"})
+    assert other_admin.sent[-1]["status"] == "requested"
+    assert not control.pending
+    # The released request's timer was cancelled: no second result arrives later.
+    assert len(admin.sent) == 2
     await control.close()
 
 

@@ -341,3 +341,57 @@ async def test_offline_missing_adb_and_noncanonical_targets_do_not_connect(tab_b
         await browser.close_all_tabs(DEVICE)
     browser.command.assert_not_awaited()
     assert not state["requests"]
+
+
+def fail_forward_removal(browser):
+    original = browser.command.side_effect
+
+    async def command(*args, **kwargs):
+        if args[2:4] == ("forward", "--remove"):
+            raise RuntimeError("ADB could not access the headset. Check network debugging and authorization.")
+        return await original(*args, **kwargs)
+
+    browser.command.side_effect = command
+
+
+@pytest.mark.asyncio
+async def test_failed_forward_removal_keeps_the_confirmed_result(tab_browser):
+    browser, state = tab_browser
+    fail_forward_removal(browser)
+    result = await browser.close_all_tabs(DEVICE)
+    assert result["status"] == "confirmed"
+    assert result["closed_tabs"] == 2 and result["remaining_tabs"] == 0
+    assert_forward_removed(browser, state)
+
+
+@pytest.mark.asyncio
+async def test_failed_forward_removal_keeps_the_cancellation(tab_browser):
+    browser, state = tab_browser
+    state["mode"] = "wait"
+    fail_forward_removal(browser)
+    operation = asyncio.create_task(browser.close_all_tabs(DEVICE))
+    await asyncio.wait_for(state["started"].wait(), 3)
+    operation.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await operation
+    state["release"].set()
+    assert_forward_removed(browser, state)
+
+
+@pytest.mark.asyncio
+async def test_unparsed_forward_reply_fails_and_removes_the_recovered_port(tab_browser):
+    browser, state = tab_browser
+    original = browser.command.side_effect
+
+    async def command(*args, **kwargs):
+        reply = await original(*args, **kwargs)
+        if args[2:4] == ("forward", "tcp:0"):
+            return "adb: warning 5037 is busy\n" + reply
+        return reply
+
+    browser.command.side_effect = command
+    with pytest.raises(RuntimeError, match="temporary browser connection"):
+        await browser.close_all_tabs(DEVICE)
+    assert state["list_requests"] == 0 and not state["requests"]
+    removals = [call.args[2:] for call in browser.command.await_args_list if "--remove" in call.args]
+    assert removals == [("forward", "--remove", "tcp:" + state["port"])]

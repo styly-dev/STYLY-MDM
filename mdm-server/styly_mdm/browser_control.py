@@ -25,13 +25,17 @@ def validate_browser_url(value):
     """Return the original URL; validation must never normalize query data."""
     if not isinstance(value, str) or not value or len(value) > 4096:
         raise ValueError(RESULT_MESSAGES["invalid_url"])
-    if ("\\" in value or re.search(r"%(?![0-9A-Fa-f]{2})", value)
+    # The client parses with java.net.URI, which rejects these characters, brackets
+    # outside an IPv6 host, and "#" inside the fragment. Reject them here too, so an
+    # address no headset would accept fails once, before dispatch.
+    if (re.search(r'[\\"<>^`{|}]|%(?![0-9A-Fa-f]{2})', value)
             or any(c.isspace() or ord(c) < 32 or 127 <= ord(c) <= 159 for c in value)):
         raise ValueError(RESULT_MESSAGES["invalid_url"])
     try:
         parsed = urlsplit(value)
         host = parsed.hostname
         if (parsed.scheme not in {"http", "https"} or not host
+                or "#" in parsed.fragment or re.search(r"[\[\]]", parsed.path)
                 or parsed.username is not None or parsed.password is not None
                 or parsed.port is not None and not 1 <= parsed.port <= 65535
                 or not re.fullmatch(r"[A-Za-z0-9_.:-]+", host.encode("idna").decode("ascii"))):
@@ -85,9 +89,12 @@ class BrowserControl:
         # Each target owns its eligibility check, pending slot, timeout, and result.
         # A slow or failed socket must not delay dispatch to another headset.
         for device_id in targets:
-            task = asyncio.create_task(self._admit(admin, request_id, device_id, url, operation))
-            self.send_tasks.add(task)
-            task.add_done_callback(self.send_tasks.discard)
+            self._spawn(self._admit(admin, request_id, device_id, url, operation))
+
+    def _spawn(self, coroutine):
+        task = asyncio.create_task(coroutine)
+        self.send_tasks.add(task)
+        task.add_done_callback(self.send_tasks.discard)
 
     def _admit(self, admin, request_id, device_id, url, operation="OPEN_URL"):
         entry = self.devices.get(device_id)
@@ -98,8 +105,16 @@ class BrowserControl:
         if operation == "CLOSE_BROWSER_TABS" and not self.tabs_supported(entry):
             return self._reply(admin, request_id, device_id, "unsupported",
                                "Close All Tabs requires available ADB tools on the server.", operation=operation)
-        if device_id in self.pending:
-            return self._reply(admin, request_id, device_id, "busy", operation=operation)
+        previous = self.pending.get(device_id)
+        if previous is not None:
+            # A launch waiting on a replaced socket can never be confirmed, so it must
+            # not keep the reconnected headset busy. Close All Tabs keeps its slot
+            # because its ADB operation is still running against the headset.
+            if previous["operation"] != "OPEN_URL" or previous["socket"] is entry["ws"]:
+                return self._reply(admin, request_id, device_id, "busy", operation=operation)
+            self.pending.pop(device_id)
+            previous["timer"].cancel()
+            self._spawn(self._reply(previous["admin"], previous["request_id"], device_id, "timeout"))
         pending = {"request_id": request_id, "socket": entry["ws"], "admin": admin, "timer": None, "operation": operation}
         self.pending[device_id] = pending
         if operation == "CLOSE_BROWSER_TABS":
