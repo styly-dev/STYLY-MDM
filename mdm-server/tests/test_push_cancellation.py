@@ -8,7 +8,9 @@ from styly_mdm.push_job_store import PushJobStore, StoreConflict
 from styly_mdm.push_jobs import DeviceState
 from styly_mdm.transfer_registry import TransferKey, TransferRegistry
 from styly_mdm.push_transfer_leases import PushTransferLeases
-from push_test_helpers import downloading_job, manager, ready_job, session_runtime_for, timed_out_job
+from push_test_helpers import (
+    active_report_snapshots, downloading_job, manager, ready_job, session_runtime_for, timed_out_job,
+)
 
 
 @pytest.mark.asyncio
@@ -91,7 +93,7 @@ async def test_offline_cancel_rejects_recovered_partial_on_reconnect(manager):
         'artifact_id': original['artifact']['artifact_id'],
         'revision': original['devices']['D1']['dispatch_revision'], 'validated_offset': 1,
     }
-    assert await runtime._registration_active_snapshots('D1', session, active_report) == []
+    assert await active_report_snapshots(runtime, 'D1', session, active_report) == []
     assert session.ws.messages[0]['type'] == 'PUSH_RESUME_REJECTED'
     for field in ['job_id', 'attempt', 'artifact_id', 'revision']:
         assert session.ws.messages[0][field] == active_report[field]
