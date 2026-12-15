@@ -17,7 +17,9 @@ from styly_mdm.push_runtime import PushRuntime
 from styly_mdm.push_scheduler import LiveSession, PushScheduler
 from styly_mdm.push_transfer_leases import PushTransferLeases
 from styly_mdm.transfer_registry import TransferKey, TransferRegistry
-from push_test_helpers import LegacyEvents, Scheduler, Ws, downloading_job, manager, ready_job, request
+from push_test_helpers import (
+    LegacyEvents, Scheduler, Ws, active_report_snapshots, downloading_job, manager, ready_job, request,
+)
 
 
 class SnapshotWs(Ws):
@@ -118,7 +120,7 @@ async def test_interrupted_reports_preserve_paused_work_and_replacement_slot(
 
     async def send_report():
         if report_path == "registration":
-            published.extend(await runtime._registration_active_snapshots("D1", session, report))
+            published.extend(await active_report_snapshots(runtime, "D1", session, report))
         else:
             await runtime._handle_reconcile_report(session, "D1", report)
 
@@ -921,11 +923,7 @@ async def test_refresh_registration_ack_requires_current_ready_owner(
     runtime.scheduler = Scheduler()
     runtime._spawn_background = lambda coro, **_kwargs: coro.close()
 
-    async def after_registration(*_args):
-        return None
-
-    runtime._after_registration = after_registration
-    await runtime.refresh_registration(ws, "D1", {
+    follow_up = await runtime.refresh_registration(ws, "D1", {
         "process_instance_id": process_instance_id,
         "capabilities": [],
         "push_state": {"status": "unavailable"},
@@ -934,13 +932,14 @@ async def test_refresh_registration_ack_requires_current_ready_owner(
     expected = ([{"type": "REGISTERED", "session_id": "session"}]
                 if entry_is_current and registration_ready else [])
     assert ws.messages == expected
+    assert (follow_up is not None) == (entry_is_current and registration_ready)
 
 
 @pytest.mark.asyncio
 async def test_unavailable_push_state_does_not_report_absence_or_request_reconcile():
     class ReconcilingManager(RegistrationManager):
-        async def active_assignment_for_device(self, _device_id):
-            return {"state": DeviceState.RECONCILING.value}
+        async def reconciliation_target_for_device(self, _device_id):
+            pytest.fail("Unavailable Push state cannot request reconciliation")
 
     ws = Ws()
     manager = ReconcilingManager()
@@ -948,7 +947,7 @@ async def test_unavailable_push_state_does_not_report_absence_or_request_reconci
     runtime.pending_disconnects = set()
     runtime.disconnect_recovery_tasks = {}
     runtime.artifact_gc_task = None
-    runtime.legacy = types.SimpleNamespace(devices={"D1": {"ws": ws}})
+    runtime.legacy = types.SimpleNamespace(devices={"D1": {"ws": ws, "identity_kind": "canonical"}})
     runtime.manager = manager
     runtime.sessions = {}
     runtime.device_locks = {}
@@ -957,7 +956,7 @@ async def test_unavailable_push_state_does_not_report_absence_or_request_reconci
     runtime.scheduler = Scheduler()
     runtime.publish = lambda _snapshot: asyncio.sleep(0)
 
-    await runtime.register_device(
+    follow_up = await runtime.register_device(
         ws,
         {
             "device_id": "D1",
@@ -969,6 +968,8 @@ async def test_unavailable_push_state_does_not_report_absence_or_request_reconci
         "http://server",
     )
 
+    assert follow_up is not None
+    await follow_up()
     assert manager.clear_calls == 0
     assert runtime.scheduler.reconcile_calls == []
 
@@ -1184,7 +1185,7 @@ async def test_registration_active_artifact_conflict_fails_and_fences(tmp_path):
             owner_lock=asyncio.Lock(),
             http_base="http://server",
         )
-        snapshots = await runtime._registration_active_snapshots(
+        snapshots = await active_report_snapshots(runtime,
             "D1",
             session,
             {
@@ -1247,7 +1248,7 @@ async def test_server_restart_active_registration_does_not_reuse_revoked_http_le
         runtime.leases = leases
         session = live_session({"push_job_id_v1"}, session_id="new")
 
-        snapshots = await runtime._registration_active_snapshots(
+        snapshots = await active_report_snapshots(runtime,
             "D1",
             session,
             {
@@ -1304,7 +1305,7 @@ async def test_active_registration_after_offline_download_releases_transfer_slot
     runtime.leases = leases
     session = live_session({"push_job_id_v1"}, session_id="new")
 
-    snapshots = await runtime._registration_active_snapshots(
+    snapshots = await active_report_snapshots(runtime,
         "D1",
         session,
         {
@@ -1360,7 +1361,7 @@ async def test_interrupted_registration_uses_revision_without_session_resume_cap
         http_base="http://server",
     )
 
-    snapshots = await runtime._registration_active_snapshots(
+    snapshots = await active_report_snapshots(runtime,
         "D1",
         session,
         {

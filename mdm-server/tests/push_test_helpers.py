@@ -269,3 +269,10 @@ async def admin_action(runtime, admin, message_type, job_id, **fields):
         "type": message_type, "job_id": job_id, **fields,
     }), timeout=2)
     assert not [message for message in admin.messages if message["type"] == "ERROR"]
+
+
+async def active_report_snapshots(runtime, device_id, session, report, deferred_rejections=None):
+    """Apply a REGISTER active report and return the snapshots it committed."""
+    snapshots = []
+    await runtime._adopt_active_report(device_id, session, report, snapshots, deferred_rejections)
+    return snapshots

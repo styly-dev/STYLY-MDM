@@ -5,7 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from push_test_helpers import claimed_job_context, dispatch_scheduler, session_runtime_for
+from push_test_helpers import (
+    active_report_snapshots, claimed_job_context, dispatch_scheduler, session_runtime_for,
+)
 from styly_mdm import push_transfer_leases
 from styly_mdm.push_jobs import DeviceState
 from styly_mdm.transfer_registry import TransferKey
@@ -82,7 +84,7 @@ async def test_recovered_acceptance_only_starts_original_live_owner(
                 session, await manager.get_snapshot(job_id), "D1", acceptance, key, 100,
             )
         elif route == "register":
-            await runtime._registration_active_snapshots("D1", session, report)
+            await active_report_snapshots(runtime, "D1", session, report)
         else:
             if route == "late_ack":
                 report.update(type="PUSH_JOB_ACCEPTED", phase=None)

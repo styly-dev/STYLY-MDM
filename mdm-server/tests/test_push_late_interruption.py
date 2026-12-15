@@ -109,10 +109,12 @@ async def test_late_exact_report_preserves_manual_resume_through_both_routes(man
         ws = Ws()
         runtime.legacy.devices = {"D1": {"ws": ws}}
         runtime.note_registration_candidate(ws, "D1")
-        await runtime.register_device(ws, {
+        follow_up = await runtime.register_device(ws, {
             "device_id": "D1", "process_instance_id": str(uuid.uuid4()),
             "capabilities": list(CAPS), "push_runtime": {"active": report},
         }, "http://server")
+        assert follow_up is not None
+        await follow_up()
         session = runtime.sessions["D1"]
     else:
         await runtime._handle_reconcile_report(session, "D1", report)
