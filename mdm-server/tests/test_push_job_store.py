@@ -19,6 +19,7 @@ from styly_mdm.push_jobs import (
     ProtocolMode,
     canonicalize_create_request,
 )
+from push_test_helpers import publish_manifest
 
 
 def canonical(client_request_id=None, targets=None):
@@ -182,13 +183,7 @@ async def test_same_device_jobs_are_ordered_by_enqueue_sequence(store, manager):
     _, first = await store.create_job(canonical(), protocols, 60_000)
     _, second = await store.create_job(canonical(), protocols, 60_000)
     for snapshot in (first, second):
-        # Publish a synthetic immutable artifact then enable dispatch.
-        await store.start_upload(snapshot["job_id"])
-        await store.mark_packaging(snapshot["job_id"], 1, 1)
-        await store.publish_artifact(snapshot["job_id"], {
-            "artifact_id": str(uuid.uuid4()), "storage_name": str(uuid.uuid4()) + ".zip",
-            "display_filename": "x.zip", "byte_size": 1, "sha256": "a" * 64, "entry_count": 1,
-        })
+        await publish_manifest(store, snapshot["job_id"])
         await store.enable_dispatch(snapshot["job_id"])
     claimed = await manager.claim_next(["D1"])
     assert claimed["job"]["job_id"] == first["job_id"]
@@ -200,12 +195,7 @@ async def test_terminal_result_wakes_canonical_aggregate(store, manager):
     protocols = {"D1": (ProtocolMode.JOB_V1, {"push_job_id_v1"})}
     _, job = await store.create_job(canonical(), protocols, 60_000)
     job_id = job["job_id"]
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 1)
-    await store.publish_artifact(job_id, {
-        "artifact_id": str(uuid.uuid4()), "storage_name": str(uuid.uuid4()) + ".zip",
-        "display_filename": "x.zip", "byte_size": 1, "sha256": "a" * 64, "entry_count": 1,
-    })
+    await publish_manifest(store, job_id)
     await store.enable_dispatch(job_id)
     await manager.claim_next(["D1"])
     await prepare_job_v1_dispatch(manager, job_id)
@@ -291,12 +281,7 @@ async def test_failed_terminal_replay_requires_all_result_fields_to_match(store,
         "updated": 2,
         "deleted": 3,
     }
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 1)
-    await store.publish_artifact(job_id, {
-        "artifact_id": str(uuid.uuid4()), "storage_name": str(uuid.uuid4()) + ".zip",
-        "display_filename": "x.zip", "byte_size": 1, "sha256": "a" * 64, "entry_count": 1,
-    })
+    await publish_manifest(store, job_id)
     await store.enable_dispatch(job_id)
     manager = PushJobManager(store)
     await manager.claim_next(["D1"])
@@ -332,12 +317,7 @@ async def test_success_replay_accepts_legacy_empty_failure_detail(store, manager
     protocols = {"D1": (ProtocolMode.JOB_V1, {"push_job_id_v1"})}
     _, job = await store.create_job(canonical(), protocols, 60_000)
     job_id = job["job_id"]
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 1)
-    await store.publish_artifact(job_id, {
-        "artifact_id": str(uuid.uuid4()), "storage_name": str(uuid.uuid4()) + ".zip",
-        "display_filename": "x.zip", "byte_size": 1, "sha256": "a" * 64, "entry_count": 1,
-    })
+    await publish_manifest(store, job_id)
     await store.enable_dispatch(job_id)
     await manager.claim_next(["D1"])
     await prepare_job_v1_dispatch(manager, job_id)
@@ -386,12 +366,7 @@ async def test_result_settlement_state_table_preserves_rejected_revision(
     protocols = {"D1": (ProtocolMode.JOB_V1, {"push_job_id_v1"})}
     _, job = await store.create_job(canonical(), protocols, 60_000)
     job_id = job["job_id"]
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 1)
-    await store.publish_artifact(job_id, {
-        "artifact_id": str(uuid.uuid4()), "storage_name": str(uuid.uuid4()) + ".zip",
-        "display_filename": "x.zip", "byte_size": 1, "sha256": "a" * 64, "entry_count": 1,
-    })
+    await publish_manifest(store, job_id)
     await store.enable_dispatch(job_id)
     await manager.claim_next(["D1"])
     if state is not DeviceState.WAITING_TRANSFER:
@@ -468,12 +443,7 @@ async def cancelled_unconfirmed_job(store, manager):
     protocols = {"D1": (ProtocolMode.JOB_V1, {"push_job_id_v1"})}
     _, job = await store.create_job(canonical(), protocols, 60_000)
     job_id = job["job_id"]
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 1)
-    await store.publish_artifact(job_id, {
-        "artifact_id": str(uuid.uuid4()), "storage_name": str(uuid.uuid4()) + ".zip",
-        "display_filename": "x.zip", "byte_size": 1, "sha256": "a" * 64, "entry_count": 1,
-    })
+    await publish_manifest(store, job_id)
     await store.enable_dispatch(job_id)
     await manager.claim_next(["D1"])
     await prepare_job_v1_dispatch(manager, job_id)
@@ -537,12 +507,7 @@ async def test_unconfirmed_creates_persistent_fence_and_late_result_only_clears_
     protocols = {"D1": (ProtocolMode.JOB_V1, {"push_job_id_v1"})}
     _, job = await store.create_job(canonical(), protocols, 60_000)
     job_id = job["job_id"]
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 1)
-    await store.publish_artifact(job_id, {
-        "artifact_id": str(uuid.uuid4()), "storage_name": str(uuid.uuid4()) + ".zip",
-        "display_filename": "x.zip", "byte_size": 1, "sha256": "a" * 64, "entry_count": 1,
-    })
+    await publish_manifest(store, job_id)
     await store.enable_dispatch(job_id)
     await manager.claim_next(["D1"])
     await prepare_job_v1_dispatch(manager, job_id)
@@ -572,12 +537,7 @@ async def test_process_replacement_clears_job_v1_fence_but_same_process_does_not
     protocols = {"D1": (ProtocolMode.JOB_V1, {"push_job_id_v1"})}
     _, job = await store.create_job(canonical(), protocols, 60_000)
     job_id = job["job_id"]
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 1)
-    await store.publish_artifact(job_id, {
-        "artifact_id": str(uuid.uuid4()), "storage_name": str(uuid.uuid4()) + ".zip",
-        "display_filename": "x.zip", "byte_size": 1, "sha256": "a" * 64, "entry_count": 1,
-    })
+    await publish_manifest(store, job_id)
     await store.enable_dispatch(job_id)
     await manager.claim_next(["D1"])
     await prepare_job_v1_dispatch(manager, job_id)
@@ -599,12 +559,7 @@ def test_restart_recovery_does_not_redispatch_waiting_transfer(tmp_path):
     async def prepare():
         _, job = await first.create_job(req, protocols, 60_000)
         job_id = job["job_id"]
-        await first.start_upload(job_id)
-        await first.mark_packaging(job_id, 1, 1)
-        await first.publish_artifact(job_id, {
-            "artifact_id": str(uuid.uuid4()), "storage_name": str(uuid.uuid4()) + ".zip",
-            "display_filename": "x.zip", "byte_size": 1, "sha256": "a" * 64, "entry_count": 1,
-        })
+        await publish_manifest(first, job_id)
         await first.enable_dispatch(job_id)
         await manager.claim_next(["D1"])
         return job_id
@@ -630,12 +585,7 @@ async def test_reconcile_absent_clears_matching_fence_and_returns_exact_snapshot
     protocols = {"D1": (ProtocolMode.JOB_V1, {"push_job_id_v1"})}
     _, job = await store.create_job(canonical(), protocols, 60_000)
     job_id = job["job_id"]
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 1)
-    await store.publish_artifact(job_id, {
-        "artifact_id": str(uuid.uuid4()), "storage_name": str(uuid.uuid4()) + ".zip",
-        "display_filename": "x.zip", "byte_size": 1, "sha256": "a" * 64, "entry_count": 1,
-    })
+    await publish_manifest(store, job_id)
     await store.enable_dispatch(job_id)
     await manager.claim_next(["D1"])
     await prepare_job_v1_dispatch(manager, job_id)
@@ -659,12 +609,7 @@ async def test_clear_matching_fence_rejects_wrong_attempt_without_mutation(
     protocols = {"D1": (ProtocolMode.JOB_V1, {"push_job_id_v1"})}
     _, job = await store.create_job(canonical(), protocols, 60_000)
     job_id = job["job_id"]
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 1)
-    await store.publish_artifact(job_id, {
-        "artifact_id": str(uuid.uuid4()), "storage_name": str(uuid.uuid4()) + ".zip",
-        "display_filename": "x.zip", "byte_size": 1, "sha256": "a" * 64, "entry_count": 1,
-    })
+    await publish_manifest(store, job_id)
     await store.enable_dispatch(job_id)
     await manager.claim_next(["D1"])
     await prepare_job_v1_dispatch(manager, job_id)
@@ -696,16 +641,7 @@ def test_restart_recovery_uses_short_deadline_for_existing_preaccept_reconciliat
     async def prepare():
         _, job = await first.create_job(canonical(), protocols, 60_000)
         job_id = job["job_id"]
-        await first.start_upload(job_id)
-        await first.mark_packaging(job_id, 1, 1)
-        await first.publish_artifact(job_id, {
-            "artifact_id": str(uuid.uuid4()),
-            "storage_name": str(uuid.uuid4()) + ".zip",
-            "display_filename": "x.zip",
-            "byte_size": 1,
-            "sha256": "a" * 64,
-            "entry_count": 1,
-        })
+        await publish_manifest(first, job_id)
         await first.enable_dispatch(job_id)
         await manager.claim_next(["D1"])
         await prepare_job_v1_dispatch(manager, job_id)

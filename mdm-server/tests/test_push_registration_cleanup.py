@@ -40,7 +40,7 @@ async def test_unknown_interrupted_registration_is_rejected_then_push_can_dispat
             "ip": "127.0.0.1",
             "version_code": 1,
             "version_name": "test",
-            "capabilities": ["push_job_id_v1", "push_resume_v1"],
+            "capabilities": ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"],
             "process_instance_id": process_instance_id,
             "push_state": {"status": "available"},
             "push_runtime": {"active": {
@@ -164,7 +164,7 @@ async def test_terminal_assignment_rejection_waits_for_registration_ack():
             "ip": "127.0.0.1",
             "version_code": 1,
             "version_name": "test",
-            "capabilities": ["push_job_id_v1", "push_resume_v1"],
+            "capabilities": ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"],
             "process_instance_id": process_instance_id,
             "push_state": {"status": "available"},
             "push_runtime": {"active": None},

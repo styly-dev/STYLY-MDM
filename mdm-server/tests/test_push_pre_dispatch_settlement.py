@@ -18,6 +18,7 @@ from styly_mdm.push_job_store import (
     now_ms,
 )
 from styly_mdm.push_jobs import DeviceState, InvalidTransition, JobState, ProtocolMode, canonicalize_create_request
+from push_test_helpers import publish_manifest
 
 
 @pytest.fixture
@@ -40,19 +41,56 @@ async def create(store, targets=("D1", "D2")):
     return job
 
 
+async def seed_legacy_packaging(store, job_id):
+    """Restore a row left in the old ZIP packaging phase before a restart."""
+    await store._call(lambda conn: conn.execute(
+        "UPDATE push_jobs SET state='packaging', actual_file_count=1, actual_total_bytes=4, "
+        "packaging_started_at=1, revision=revision+1 WHERE job_id=? AND state='uploading'",
+        (job_id,),
+    ))
+
+
+@pytest.mark.asyncio
+async def test_manifest_upload_publishes_once_without_packaging(store):
+    job = await create(store)
+    job_id = job["job_id"]
+    snapshot = await publish_manifest(store, job_id, b"actual")
+    assert snapshot["state"] == "ready"
+    assert snapshot["revision"] == job["revision"] + 2
+    assert snapshot["actual_file_count"] == 1
+    assert snapshot["actual_total_bytes"] == len(b"actual")
+    assert snapshot["artifact"]["artifact_format"] == "push_manifest_v1"
+    assert (await records(store, job_id))[0]["packaging_started_at"] is None
+    artifact = await store.artifact_record(snapshot["artifact"]["artifact_id"])
+    with pytest.raises(StoreConflict):
+        await store.publish_artifact(job_id, artifact)
+    assert await store.get_snapshot(job_id) == snapshot
+
+
+@pytest.mark.asyncio
+async def test_legacy_packaging_cannot_publish_new_artifacts(store):
+    job_id = (await create(store))["job_id"]
+    await store.start_upload(job_id)
+    await seed_legacy_packaging(store, job_id)
+    before = await store.get_snapshot(job_id)
+    assert before["state"] == "packaging"
+    artifact = {
+        "artifact_id": str(uuid.uuid4()), "storage_name": "old.zip",
+        "display_filename": "old.zip", "byte_size": 4,
+        "sha256": "a" * 64, "entry_count": 1,
+    }
+    for fields in ({}, {"artifact_format": "zip"}, {"artifact_format": "unknown"}):
+        with pytest.raises(ValueError, match="unsupported Push artifact format"):
+            await store.publish_artifact(job_id, {**artifact, **fields})
+    with pytest.raises(StoreConflict):
+        await store.publish_artifact(job_id, {**artifact, "artifact_format": "push_manifest_v1"})
+    assert await store.get_snapshot(job_id) == before
+    assert await store.artifact_record(artifact["artifact_id"]) is None
+
+
 async def ready(store, root, targets=("D1", "D2")):
     job = await create(store, targets)
-    job_id = job["job_id"]
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 4)
-    artifact_id = str(uuid.uuid4())
-    storage_name = artifact_id + ".zip"
-    (root / storage_name).write_bytes(b"data")
-    return await store.publish_artifact(job_id, {
-        "artifact_id": artifact_id, "storage_name": storage_name,
-        "display_filename": "content.zip", "byte_size": 4,
-        "sha256": "a" * 64, "entry_count": 1,
-    })
+    return await publish_manifest(store, job["job_id"], b"data", root=root)
 
 
 async def records(store, job_id):
@@ -99,7 +137,7 @@ async def test_fail_pre_dispatch_settles_job_and_queued_targets(store, phase, te
     if phase != "created":
         await store.start_upload(job["job_id"])
     if phase == "packaging":
-        await store.mark_packaging(job["job_id"], 1, 4)
+        await seed_legacy_packaging(store, job["job_id"])
     before = await store.get_snapshot(job["job_id"])
     snapshot = await store.fail_pre_dispatch(job["job_id"], terminal, "upload_failed", "source rejected")
     assert snapshot["revision"] == before["revision"] + 1
@@ -133,12 +171,12 @@ async def prepare_route(store, root, route, targets=("D1", "D2")):
     if route in {"startup_uploading", "startup_packaging"}:
         await store.start_upload(job_id)
         if route == "startup_packaging":
-            await store.mark_packaging(job_id, 1, 4)
+            await seed_legacy_packaging(store, job_id)
     if route in {"start_upload_expired", "expire_created", "startup_created"}:
         await store._call(lambda conn: conn.execute(
             "UPDATE push_jobs SET create_expires_at=1 WHERE job_id=?", (job_id,)))
     if route == "missing_ready_artifact":
-        (root / (job["artifact"]["artifact_id"] + ".zip")).unlink()
+        (root / job["artifact"]["artifact_id"] / "data").unlink()
     return await store.get_snapshot(job_id)
 
 
@@ -305,7 +343,7 @@ async def test_retry_endpoint_still_validates_retained_artifact_bytes(store, tmp
         "UPDATE push_jobs SET state='completed_with_errors', terminal_at=1 WHERE job_id=?", (job_id,)))
     await store._call(lambda conn: conn.execute(
         "UPDATE push_job_devices SET state='failed', failure_code='download_failed' WHERE job_id=?", (job_id,)))
-    path = tmp_path / (job["artifact"]["artifact_id"] + ".zip")
+    path = tmp_path / job["artifact"]["artifact_id"] / "data"
     path.unlink() if filesystem_failure == "missing" else path.write_bytes(b"")
     assert all(item["retryable"] for item in (await store.get_snapshot(job_id))["devices"].values())
     before = await records(store, job_id)

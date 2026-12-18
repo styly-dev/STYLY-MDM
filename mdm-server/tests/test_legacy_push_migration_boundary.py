@@ -10,6 +10,7 @@ import aiohttp
 import pytest
 from aiohttp.test_utils import TestServer
 
+from push_test_helpers import seed_legacy_zip
 from server_test_helpers import reset_server_state
 from styly_mdm import server
 from styly_mdm.push_jobs import ProtocolMode, canonicalize_create_request
@@ -68,19 +69,7 @@ async def test_unfinished_legacy_push_is_not_migrated_on_guid_registration(tmp_p
             600_000,
         )
         legacy_job_id = legacy_snapshot["job_id"]
-        await runtime.store.start_upload(legacy_job_id)
-        await runtime.store.mark_packaging(legacy_job_id, 1, 1)
-        await runtime.store.publish_artifact(
-            legacy_job_id,
-            {
-                "artifact_id": str(uuid.uuid4()),
-                "storage_name": "legacy-boundary.zip",
-                "display_filename": "legacy-boundary.zip",
-                "byte_size": 1,
-                "sha256": "a" * 64,
-                "entry_count": 1,
-            },
-        )
+        await seed_legacy_zip(runtime.store, legacy_job_id, root=runtime.artifacts.artifact_root)
         await runtime.manager.store.enable_dispatch(legacy_job_id)
         legacy_before = await runtime.manager.get_snapshot(legacy_job_id)
         assert legacy_before["state"] == "running"
@@ -97,7 +86,7 @@ async def test_unfinished_legacy_push_is_not_migrated_on_guid_registration(tmp_p
                     "ip": "1.1.1.2",
                     "version_code": 10,
                     "version_name": "guid",
-                    "capabilities": ["push_job_id_v1", "push_resume_v1"],
+                    "capabilities": ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"],
                     "process_instance_id": str(uuid.uuid4()),
                 }
             )
