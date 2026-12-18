@@ -24,6 +24,33 @@ class PushProtocolTest {
     }
 
     @Test
+    fun `manifest command retains identity across persisted state and renewed lease URLs`() {
+        val hash = "b".repeat(64)
+        val frame = payload().apply {
+            remove("artifact_sha256")
+            put("artifact_format", PushProtocol.CAP_PUSH_MANIFEST_V1)
+            put("artifact_etag", "\"$hash\"")
+            put("manifest_url", "http://server/artifacts/value/manifest?lease=first")
+            put("manifest_sha256", hash)
+        }
+        val command = PushProtocol.parseWireCommand(frame)
+        assertEquals(command, PushProtocol.parseStoredCommand(command.toJson()))
+        val renewed = command.copy(
+            artifactUrl = "http://server/artifacts/value?lease=second",
+            manifestUrl = "http://server/artifacts/value/manifest?lease=second",
+        )
+        assertTrue(command.sameExecution(renewed))
+        assertFalse(command.sameExecution(renewed.copy(manifestSha256 = "c".repeat(64))))
+
+        for (field in listOf("artifact_format", "manifest_url", "manifest_sha256", "artifact_etag")) {
+            val incomplete = JSONObject(frame.toString()).apply { remove(field) }
+            assertThrows(IllegalArgumentException::class.java) { PushProtocol.parseWireCommand(incomplete) }
+        }
+        frame.put("artifact_etag", "\"other\"")
+        assertThrows(IllegalArgumentException::class.java) { PushProtocol.parseWireCommand(frame) }
+    }
+
+    @Test
     fun `job v1 requires attempt one and complete artifact identity`() {
         val value = payload()
         val command = PushProtocol.parseWireCommand(value)

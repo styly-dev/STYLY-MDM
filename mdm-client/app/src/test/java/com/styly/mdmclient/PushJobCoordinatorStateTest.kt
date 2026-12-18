@@ -510,7 +510,7 @@ class PushJobCoordinatorStateTest {
         val active = fields.getJSONObject("push_runtime").getJSONObject("active")
 
         assertEquals(
-            listOf(PushProtocol.CAP_PUSH_JOB_ID_V1, PushProtocol.CAP_PUSH_RESUME_V1),
+            listOf(PushProtocol.CAP_PUSH_JOB_ID_V1, PushProtocol.CAP_PUSH_RESUME_V1, PushProtocol.CAP_PUSH_MANIFEST_V1),
             (0 until capabilities.length()).map(capabilities::getString),
         )
         assertEquals("available", fields.getJSONObject("push_state").getString("status"))
