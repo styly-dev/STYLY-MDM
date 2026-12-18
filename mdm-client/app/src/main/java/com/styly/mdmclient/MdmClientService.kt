@@ -206,6 +206,7 @@ class MdmClientService : Service() {
     override fun onDestroy() {
         serviceDestroyed = true
         startupHandler.removeCallbacksAndMessages(null)
+        BrowserLaunchRequests.clear()
         Log.i(TAG, "MdmClientService destroyed")
         UpdateJournal.record(this, UpdateJournal.EVENT_SERVICE_DESTROYED)
         guardEnsureThread.quitSafely()
@@ -338,6 +339,7 @@ class MdmClientService : Service() {
     ) {
         Log.i(TAG, "Handling command: $type")
         when (type) {
+            "EXECUTE_OPEN_URL" -> BrowserLaunchRequests.open(this, payload, commandContext)
             "EXECUTE_RECORDING_CONTROL" -> {
                 val command = commandContext ?: return
                 NativeRecordingControl(applicationContext).execute(payload, command::isActive) { result ->
