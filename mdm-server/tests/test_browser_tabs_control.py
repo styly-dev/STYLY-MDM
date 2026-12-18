@@ -138,6 +138,7 @@ async def test_open_and_close_share_lock_and_client_result_cannot_settle_close()
     control, adapter, device, admin = setup()
     control.devices["device"]["capabilities"] = ["open_url_v1"]
     await control.start(admin, request())
+    await asyncio.gather(*list(control.send_tasks))  # deliver OPEN_URL before the busy CLOSE result
     await close_tabs(control, admin)
     assert admin.sent[-1]["type"] == "CLOSE_BROWSER_TABS_RESULT" and admin.sent[-1]["code"] == "busy"
     assert not adapter.calls
