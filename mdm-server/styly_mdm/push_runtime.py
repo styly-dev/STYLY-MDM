@@ -13,7 +13,8 @@ import logging
 import os
 import re
 import uuid
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Callable, Iterator, MutableMapping
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +25,8 @@ from .device_policy import (
     PROVISIONAL_POWER_COMMANDS,
     command_allowed,
 )
-from .push_artifacts import ArtifactStore, strong_etag
+from .push_artifacts import ArtifactStore
+from .file_transfer import stream_file
 from .push_job_manager import PushJobManager
 from .push_job_store import (
     PushJobStore,
@@ -45,7 +47,7 @@ from .push_jobs import (
     parse_capabilities,
 )
 from .push_scheduler import LiveSession, PushScheduler
-from .server import parse_push_state_reset, parse_push_state_status
+from .server import RegistrationFollowup, parse_push_state_reset, parse_push_state_status
 from .transfer_registry import TransferKey, TransferRegistry
 from .push_transfer_leases import PushTransferLeases
 
@@ -96,57 +98,46 @@ def _operator_action_context(payload: dict[str, Any]) -> dict[str, Any]:
     return context
 
 
-class _LegacyTransferAdapter(MutableMapping[tuple[str, str], asyncio.Future[str]]):
-    """Compatibility facade backed by the typed transfer registry.
+class _InstallTransferAdapter(MutableMapping[tuple[str, str], asyncio.Future[str]]):
+    """Install-only tuple view of the shared transfer registry.
 
-    The established install path uses tuple syntax. Job-v1 Push accesses the typed
-    registry directly, so its waiter ownership is independent of this facade.
+    The registry owns every waiter; this view keeps no second key inventory and
+    cannot expose or release a Push transfer when an install disconnects.
     """
 
     def __init__(self, registry: TransferRegistry) -> None:
         self.registry = registry
-        self._keys: dict[tuple[str, str], TransferKey] = {}
 
     def _key(self, key: tuple[str, str]) -> TransferKey:
         device_id, task = key
-        if task == "install":
-            return TransferKey("install", device_id)
-        existing = self._keys.get(key)
-        if existing is not None:
-            return existing
-        return TransferKey("push", device_id, f"legacy-{uuid.uuid4()}", 1)
+        if task != "install":
+            raise KeyError(key)
+        return TransferKey("install", device_id)
 
     def __getitem__(self, key: tuple[str, str]) -> asyncio.Future[str]:
-        typed = self._keys[key]
-        future = self.registry.get(typed)
+        future = self.registry.get(self._key(key))
         if future is None:
-            self._keys.pop(key, None)
             raise KeyError(key)
         return future
 
     def __setitem__(self, key: tuple[str, str], value: asyncio.Future[str]) -> None:
-        previous = self._keys.get(key)
-        if previous is not None:
-            current = self.registry.get(previous)
-            if current is not None:
-                self.registry.remove_if_same(previous, current)
         typed = self._key(key)
+        current = self.registry.get(typed)
+        if current is not None:
+            self.registry.remove_if_same(typed, current)
         self.registry.register(typed, value)
-        self._keys[key] = typed
 
     def __delitem__(self, key: tuple[str, str]) -> None:
-        typed = self._keys.pop(key)
+        typed = self._key(key)
         future = self.registry.get(typed)
-        if future is not None:
-            self.registry.remove_if_same(typed, future)
+        if future is None:
+            raise KeyError(key)
+        self.registry.remove_if_same(typed, future)
 
     def __iter__(self) -> Iterator[tuple[str, str]]:
-        for key in tuple(self._keys):
-            typed = self._keys[key]
-            if self.registry.get(typed) is None:
-                self._keys.pop(key, None)
-            else:
-                yield key
+        for key in self.registry:
+            if key.kind == "install":
+                yield key.device_id, "install"
 
     def __len__(self) -> int:
         return sum(1 for _ in self)
@@ -167,7 +158,14 @@ class RuntimeWebSocketResponse(aiohttp_web.WebSocketResponse):
         self._push_admin_snapshot_sent = False
 
     async def send_str(self, data: str, compress: int | None = None) -> None:
+        await self.send_current_text(lambda: data, compress=compress)
+
+    async def send_current_text(self, resolve: Callable[[], str | None], *, compress: int | None = None) -> bool:
+        """Resolve and authorize the message at the serialized socket write."""
         async with self._push_send_lock:
+            data = resolve()
+            if data is None:
+                return False
             if self._push_path == "/ws/device" and self._push_runtime is not None:
                 payload = json.loads(data)
                 message_type = payload.get("type", "")
@@ -201,6 +199,7 @@ class RuntimeWebSocketResponse(aiohttp_web.WebSocketResponse):
                             "Device is not ready or command is not allowed"
                         )
             await super().send_str(data, compress=compress)
+            return True
 
     async def prepare(self, request: aiohttp_web.Request) -> Any:
         result = await super().prepare(request)
@@ -269,16 +268,15 @@ class RuntimeWebSocketResponse(aiohttp_web.WebSocketResponse):
         payload: dict[str, Any],
         *,
         idempotent: bool,
-    ) -> None:
+    ) -> RegistrationFollowup | None:
         if self._push_runtime is None:
             await self.send_str(json.dumps({"type": "REGISTERED"}))
             return
         if idempotent:
-            await self._push_runtime.refresh_registration(self, device_id, payload)
-            return
+            return await self._push_runtime.refresh_registration(self, device_id, payload)
         self._push_device_id = device_id
         self._push_runtime.note_registration_candidate(self, device_id)
-        await self._push_runtime.register_device(
+        return await self._push_runtime.register_device(
             self,
             payload,
             self._push_http_base,
@@ -313,7 +311,7 @@ class PushRuntime:
         self.artifacts = ArtifactStore(data_dir)
         self.leases = PushTransferLeases()
         self.transfers = TransferRegistry(self.leases.revoke_now)
-        self.legacy_transfers = _LegacyTransferAdapter(self.transfers)
+        self.install_transfers = _InstallTransferAdapter(self.transfers)
         self.sessions: dict[str, LiveSession] = {}
         self.device_locks: dict[str, asyncio.Lock] = {}
         self.registration_candidates: dict[str, RuntimeWebSocketResponse] = {}
@@ -799,85 +797,14 @@ class PushRuntime:
         if not await asyncio.to_thread(_is_file_of_size, path, total):
             log.error("Push artifact bytes are missing or have the wrong size: %s", path)
             raise aiohttp_web.HTTPNotFound()
-        etag = strong_etag(record["sha256"])
-        headers = {
-            "ETag": etag,
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "no-store",
-            "Content-Type": "application/zip",
-        }
-        if not self._if_match_satisfied(request.headers.get("If-Match"), etag):
-            headers["Content-Length"] = "0"
-            response = aiohttp_web.StreamResponse(status=412, headers=headers)
-            await response.prepare(request)
-            await response.write_eof()
-            return response
-
-        start, end = 0, total - 1
-        status = 200
-        range_header = request.headers.get("Range")
-        if range_header is not None:
-            try:
-                parsed = self._parse_range(range_header, total)
-            except ValueError:
-                # RFC 9110 requires invalid or unsupported Range syntax to be
-                # ignored, so serve the complete immutable representation.
-                pass
-            else:
-                if parsed is None:
-                    headers.update(
-                        {"Content-Range": f"bytes */{total}", "Content-Length": "0"}
-                    )
-                    response = aiohttp_web.StreamResponse(status=416, headers=headers)
-                    await response.prepare(request)
-                    await response.write_eof()
-                    return response
-                start, end = parsed
-                status = 206
-                headers["Content-Range"] = f"bytes {start}-{end}/{total}"
-        body_length = max(0, end - start + 1)
-        headers["Content-Length"] = str(body_length)
-        response = aiohttp_web.StreamResponse(status=status, headers=headers)
-        await response.prepare(request)
-        if request.method != "HEAD":
-            handle = await asyncio.to_thread(path.open, "rb")
-            try:
-                await asyncio.to_thread(handle.seek, start)
-                remaining = body_length
-                while True:
-                    if remaining <= 0:
-                        break
-                    chunk = await asyncio.to_thread(
-                        handle.read, min(1024 * 1024, remaining)
-                    )
-                    if not chunk:
-                        break
-                    await response.write(chunk)
-                    self.leases.progress(token, len(chunk))
-                    remaining -= len(chunk)
-            finally:
-                await asyncio.to_thread(handle.close)
-        await response.write_eof()
-        return response
-
-    @staticmethod
-    def _if_match_satisfied(value: str | None, etag: str) -> bool:
-        if value is None:
-            return True
-        # This endpoint accepts one exact strong ETag, matching the job client.
-        return value.strip() == etag
-
-    @staticmethod
-    def _parse_range(value: str, total: int) -> tuple[int, int] | None:
-        if not isinstance(value, str):
-            raise ValueError("invalid Range syntax")
-        match = re.fullmatch(r"bytes=(\d+)-", value.strip())
-        if match is None:
-            raise ValueError("unsupported Range syntax")
-        start = int(match.group(1))
-        if total <= 0 or start >= total:
-            return None
-        return start, total - 1
+        return await stream_file(
+            request,
+            path,
+            total,
+            record["sha256"],
+            cache_control="no-store",
+            on_progress=lambda byte_count: self.leases.progress(token, byte_count),
+        )
 
     @staticmethod
     def _registered_capabilities(payload: dict[str, Any]) -> frozenset[str]:
@@ -898,7 +825,7 @@ class PushRuntime:
         payload: dict[str, Any],
         http_base: str,
         established_device_id: str | None = None,
-    ) -> None:
+    ) -> RegistrationFollowup | None:
         device_id = established_device_id or payload.get("device_id")
         if not isinstance(device_id, str) or not device_id:
             return
@@ -909,7 +836,6 @@ class PushRuntime:
         lock = self._device_lock(device_id)
         snapshots: list[dict[str, Any]] = []
         deferred_rejections: list[dict[str, Any]] = []
-        registered = False
         session = LiveSession(
             device_id=device_id,
             session_id=str(uuid.uuid4()),
@@ -920,72 +846,70 @@ class PushRuntime:
             http_base=http_base,
             push_state_available=push_state_status != "unavailable",
         )
-        async with lock:
-            if (
-                self.registration_candidates.get(device_id) is not ws
-                or not self._legacy_owns_device(device_id, ws)
-            ):
-                return
+        try:
+            async with lock:
+                if (
+                    self.registration_candidates.get(device_id) is not ws
+                    or not self._legacy_owns_device(device_id, ws)
+                ):
+                    return
 
-            previous = self.sessions.get(device_id)
-            if previous is not None and previous.ws is not ws:
-                self.sessions.pop(device_id, None)
-                if self.scheduler is not None:
-                    self.scheduler.forget_reconciliation(device_id)
-                self.pending_disconnects.add(device_id)
-            # An old offline event must commit before a new session can own work.
-            # The same lock protects the background retry, so it cannot later
-            # withdraw authority granted by this new registration.
-            if device_id in self.pending_disconnects:
-                try:
-                    snapshots.extend(await self._settle_pending_disconnect(device_id))
-                except Exception:
-                    self._start_disconnect_recovery(device_id)
-                    raise
-
-            # An unavailable durable store cannot authoritatively report absence:
-            # the in-memory coordinator starts empty until it recovers the state on
-            # its own. Keep canonical reconciliation and fences untouched until the
-            # client registers (or refreshes) with available state.
-            if session.push_state_available:
-                await self._adopt_registration_runtime(
-                    session, payload, snapshots, deferred_rejections
-                )
-
-            if (
-                self.registration_candidates.get(device_id) is not ws
-                or not self._legacy_owns_device(device_id, ws)
-            ):
-                return
-            self.sessions[device_id] = session
-            try:
-                await asyncio.wait_for(
-                    ws.send_str(
-                        json.dumps(
-                            {"type": "REGISTERED", "session_id": session.session_id},
-                            separators=(",", ":"),
-                        )
-                    ),
-                    self.send_timeout,
-                )
-            except BaseException:
-                if self.sessions.get(device_id) is session:
+                previous = self.sessions.get(device_id)
+                if previous is not None and previous.ws is not ws:
                     self.sessions.pop(device_id, None)
-                raise
-            if not self._legacy_owns_device(device_id, ws):
-                return
-            self.legacy.devices[device_id]["registration_ready"] = True
-            if self.registration_candidates.get(device_id) is ws:
-                self.registration_candidates.pop(device_id, None)
-            registered = True
+                    if self.scheduler is not None:
+                        self.scheduler.forget_reconciliation(device_id)
+                    self.pending_disconnects.add(device_id)
+                # An old offline event must commit before a new session can own work.
+                # The same lock protects the background retry, so it cannot later
+                # withdraw authority granted by this new registration.
+                if device_id in self.pending_disconnects:
+                    try:
+                        snapshots.extend(await self._settle_pending_disconnect(device_id))
+                    except Exception:
+                        self._start_disconnect_recovery(device_id)
+                        raise
 
-        for snapshot in snapshots:
-            await self.publish(snapshot)
-        if not registered:
-            return
-        await self._after_registration(
-            session, payload, deferred_rejections
-        )
+                # An unavailable durable store cannot authoritatively report absence:
+                # the in-memory coordinator starts empty until it recovers the state on
+                # its own. Keep canonical reconciliation and fences untouched until the
+                # client registers (or refreshes) with available state.
+                if session.push_state_available:
+                    await self._adopt_registration_runtime(
+                        session, payload, snapshots, deferred_rejections
+                    )
+
+                if (
+                    self.registration_candidates.get(device_id) is not ws
+                    or not self._legacy_owns_device(device_id, ws)
+                ):
+                    return
+                self.sessions[device_id] = session
+                try:
+                    await asyncio.wait_for(
+                        ws.send_str(
+                            json.dumps(
+                                {"type": "REGISTERED", "session_id": session.session_id},
+                                separators=(",", ":"),
+                            )
+                        ),
+                        self.send_timeout,
+                    )
+                except BaseException:
+                    if self.sessions.get(device_id) is session:
+                        self.sessions.pop(device_id, None)
+                    raise
+                if not self._legacy_owns_device(device_id, ws):
+                    return
+                self.legacy.devices[device_id]["registration_ready"] = True
+                if self.registration_candidates.get(device_id) is ws:
+                    self.registration_candidates.pop(device_id, None)
+
+        finally:
+            # SQLite changes committed above are published even when this socket
+            # stopped owning the device or the acknowledgement failed afterwards.
+            await self._publish_snapshots(snapshots)
+        return partial(self._after_registration, session, payload, deferred_rejections)
 
     async def _adopt_registration_runtime(
         self,
@@ -1003,10 +927,8 @@ class PushRuntime:
         runtime = payload.get("push_runtime")
         active_report = runtime.get("active") if isinstance(runtime, dict) else None
         if isinstance(active_report, dict):
-            snapshots.extend(
-                await self._registration_active_snapshots(
-                    device_id, session, active_report, deferred_rejections
-                )
+            await self._adopt_active_report(
+                device_id, session, active_report, snapshots, deferred_rejections
             )
             return
         # A missing process UUID on an offline-timeout fence is safe to
@@ -1051,6 +973,8 @@ class PushRuntime:
                 self.legacy._broadcast_admin_message(message),
                 name=f"push-state-reset-{device_id}",
             )
+        if self._registered_session(session.ws, device_id) is not session:
+            return
         if session.push_state_available:
             await self._flush_deferred_resume_rejections(
                 session, deferred_rejections or []
@@ -1058,9 +982,17 @@ class PushRuntime:
             await self._send_pending_cancellations(session)
         if self.scheduler is not None:
             async with self._device_lock(device_id):
+                if self._registered_session(session.ws, device_id) is not session:
+                    return
                 await self.scheduler.refresh_reconciliation(session)
-        if session.push_state_available and command_allowed(self.legacy.devices.get(device_id)):
-            await self.request_reconcile(device_id)
+        if (session.push_state_available
+                and self._registered_session(session.ws, device_id) is session
+                and command_allowed(self.legacy.devices.get(device_id))):
+            try:
+                await self.request_reconcile(device_id)
+            except ConnectionError:
+                if self._registered_session(session.ws, device_id) is session:
+                    raise
         if self.scheduler is not None:
             self.scheduler.wake()
 
@@ -1069,7 +1001,7 @@ class PushRuntime:
         ws: RuntimeWebSocketResponse,
         device_id: str,
         payload: dict[str, Any],
-    ) -> None:
+    ) -> RegistrationFollowup | None:
         """Refresh Push availability from a REGISTER repeated on the owning socket.
 
         The client repeats REGISTER when its durable Push state becomes available
@@ -1080,43 +1012,43 @@ class PushRuntime:
         lock = self._device_lock(device_id)
         snapshots: list[dict[str, Any]] = []
         deferred_rejections: list[dict[str, Any]] = []
-        async with lock:
-            session = self._registered_session(ws, device_id)
-            if session is None:
-                return
-            entry = self.legacy.devices[device_id]
-            if _uuid_v4_or_none(payload.get("process_instance_id")) != (
-                session.process_instance_id
-            ):
-                # A different process cannot share this socket; keep the session.
-                log.warning("Ignoring Push refresh with a different process: %s", device_id)
-            else:
-                push_state_status = parse_push_state_status(payload.get("push_state"))
-                became_available = (
-                    push_state_status != "unavailable" and not session.push_state_available
-                )
-                session.capabilities = self._registered_capabilities(payload)
-                session.push_state_available = push_state_status != "unavailable"
-                entry["push_state_status"] = push_state_status
-                if became_available:
-                    await self._adopt_registration_runtime(
-                        session, payload, snapshots, deferred_rejections
+        try:
+            async with lock:
+                session = self._registered_session(ws, device_id)
+                if session is None:
+                    return
+                entry = self.legacy.devices[device_id]
+                if _uuid_v4_or_none(payload.get("process_instance_id")) != (
+                    session.process_instance_id
+                ):
+                    # A different process cannot share this socket; keep the session.
+                    log.warning("Ignoring Push refresh with a different process: %s", device_id)
+                else:
+                    push_state_status = parse_push_state_status(payload.get("push_state"))
+                    became_available = (
+                        push_state_status != "unavailable" and not session.push_state_available
                     )
-            await asyncio.wait_for(
-                ws.send_str(json.dumps({
-                    "type": "REGISTERED",
-                    "session_id": session.session_id,
-                }, separators=(",", ":"))),
-                self.send_timeout,
-            )
-        for snapshot in snapshots:
-            await self.publish(snapshot)
+                    session.capabilities = self._registered_capabilities(payload)
+                    session.push_state_available = push_state_status != "unavailable"
+                    entry["push_state_status"] = push_state_status
+                    if became_available:
+                        await self._adopt_registration_runtime(
+                            session, payload, snapshots, deferred_rejections
+                        )
+                await asyncio.wait_for(
+                    ws.send_str(json.dumps({
+                        "type": "REGISTERED",
+                        "session_id": session.session_id,
+                    }, separators=(",", ":"))),
+                    self.send_timeout,
+                )
+        finally:
+            # Committed changes are published even if the acknowledgement fails.
+            await self._publish_snapshots(snapshots)
         self._spawn_background(
             self.legacy.broadcast_device_list(), name=f"push-state-refresh-{device_id}"
         )
-        await self._after_registration(
-            session, payload, deferred_rejections
-        )
+        return partial(self._after_registration, session, payload, deferred_rejections)
 
     def _spawn_background(self, coro: Any, *, name: str) -> None:
         """Run admin fan-out without holding up the device message path."""
@@ -1134,6 +1066,8 @@ class PushRuntime:
             return
         device_id = session.device_id
         for pending in await self.manager.pending_cancellations_for_device(device_id):
+            if self._registered_session(session.ws, device_id) is not session:
+                return
             try:
                 await self.scheduler.send_exact_reconcile(
                     session,
@@ -1164,13 +1098,19 @@ class PushRuntime:
             return None
         return session
 
-    async def _registration_active_snapshots(
+    async def _adopt_active_report(
         self,
         device_id: str,
         session: LiveSession,
         active_report: dict[str, Any],
+        snapshots: list[dict[str, Any]],
         deferred_rejections: list[dict[str, Any]] | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> None:
+        """Apply the active Push state reported in a REGISTER message.
+
+        Append each snapshot when the store returns it, so the caller can publish
+        it even if a later step of this report fails.
+        """
         job_id = active_report.get("job_id")
         attempt = active_report.get("attempt")
         phase = active_report.get("phase")
@@ -1181,25 +1121,26 @@ class PushRuntime:
             or attempt != 1
             or not isinstance(phase, str)
         ):
-            return await self.manager.add_opaque_fence(
+            snapshots.extend(await self.manager.add_opaque_fence(
                 device_id,
                 self.manager.opaque_identity_for_active(active_report),
                 ProtocolMode.JOB_V1,
                 session.process_instance_id,
                 "REGISTER reported malformed active Push/Sync state",
-            )
+            ))
+            return
 
         transfer_key = TransferKey("push", device_id, job_id, 1)
         transfer_owner = (self.leases.token(transfer_key), self.transfers.get(transfer_key))
         assignment = await self.manager.assignment(job_id, device_id)
         if assignment is None:
-            snapshots = await self.manager.add_opaque_fence(
+            snapshots.extend(await self.manager.add_opaque_fence(
                 device_id,
                 self.manager.opaque_identity_for_active(active_report),
                 ProtocolMode.JOB_V1,
                 session.process_instance_id,
                 "REGISTER reported an active Push/Sync job unknown to this server",
-            )
+            ))
             if active_report.get("status") == "interrupted":
                 await self._send_resume_rejected(
                     session,
@@ -1208,20 +1149,20 @@ class PushRuntime:
                     revision=active_report.get("revision"),
                     deferred_rejections=deferred_rejections,
                 )
-            return snapshots
+            return
 
         reported_artifact = active_report.get("artifact_id")
         if (
             not isinstance(reported_artifact, str)
             or reported_artifact != assignment.get("artifact_id")
         ):
-            snapshots = await self.manager.add_opaque_fence(
+            snapshots.extend(await self.manager.add_opaque_fence(
                 device_id,
                 self.manager.opaque_identity_for_active(active_report),
                 ProtocolMode.JOB_V1,
                 session.process_instance_id,
                 "REGISTER active state conflicted with the canonical artifact",
-            )
+            ))
             current = DeviceState(assignment["state"])
             if current not in {
                 DeviceState.SUCCEEDED,
@@ -1258,23 +1199,24 @@ class PushRuntime:
                     revision=active_report.get("revision"),
                     deferred_rejections=deferred_rejections,
                 )
-            return snapshots
+            return
 
         if active_report.get("status") == "interrupted":
-            return await self._resume_interrupted_report(
+            snapshots.extend(await self._resume_interrupted_report(
                 session, device_id, active_report, assignment,
                 deferred_rejections=deferred_rejections,
-            )
+            ))
+            return
         if assignment["state"] != DeviceState.RECONCILING.value:
-            return []
+            return
         if phase == "downloading" and self.leases.token(
             TransferKey("push", device_id, job_id, 1)
         ) is None:
             # A server restart revokes every in-memory HTTP lease. The old URL
             # will be rejected; wait for interrupted evidence and manual Resume.
-            return []
+            return
         try:
-            outcome, snapshots = await self.manager.reconcile_report(
+            outcome, reconciled = await self.manager.reconcile_report(
                 job_id,
                 device_id,
                 1,
@@ -1282,8 +1224,9 @@ class PushRuntime:
                 phase,
                 None,
             )
+            snapshots.extend(reconciled)
             if outcome != "active":
-                return []
+                return
             if phase == "downloading":
                 if self.scheduler is not None:
                     await self.scheduler.reconcile_active_transfer(
@@ -1296,9 +1239,8 @@ class PushRuntime:
                 self.transfers.release_exact(
                     TransferKey("push", device_id, job_id, 1), "transfer_complete"
                 )
-            return snapshots
         except StoreConflict:
-            return []
+            return
 
     async def disconnect_device(
         self, device_id: str | None, ws: RuntimeWebSocketResponse
@@ -2189,6 +2131,10 @@ class PushRuntime:
         }
         self.publication_wake.set()
 
+    async def _publish_snapshots(self, snapshots: list[dict[str, Any]]) -> None:
+        for snapshot in snapshots:
+            await self.publish(snapshot)
+
     async def publish(self, snapshot: dict[str, Any]) -> None:
         job_id = snapshot["job_id"]
         revision = snapshot["revision"]
@@ -2409,32 +2355,8 @@ def runtime_for_current_server() -> PushRuntime:
     if runtime is None:
         runtime = PushRuntime(server, data_dir)
         _RUNTIME_BY_DATA_DIR[data_dir] = runtime
-        server.pending_transfers = runtime.legacy_transfers
+        server.pending_transfers = runtime.install_transfers
     return runtime
-
-
-def _release_transfer_slot(
-    device_id: str, reason: str, task: str | None = None
-) -> bool:
-    from . import server as legacy_server
-
-    mapping = legacy_server.pending_transfers
-    if task in {"install", "push"}:
-        future = mapping.get((device_id, task))
-        if future is None or future.done():
-            return False
-        future.set_result(reason)
-        return True
-
-    released = False
-    for key in tuple(mapping):
-        if key[0] != device_id:
-            continue
-        future = mapping.get(key)
-        if future is not None and not future.done():
-            future.set_result(reason)
-            released = True
-    return released
 
 
 def install(server: Any) -> None:
@@ -2444,7 +2366,6 @@ def install(server: Any) -> None:
     _INSTALLED = True
     _ORIGINAL_CREATE_APP = server.create_app
     server._websocket_response_factory = RuntimeWebSocketResponse
-    server.release_transfer_slot = _release_transfer_slot
 
     def create_app() -> aiohttp_web.Application:
         runtime = runtime_for_current_server()

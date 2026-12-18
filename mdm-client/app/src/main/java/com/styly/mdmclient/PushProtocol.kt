@@ -181,6 +181,11 @@ object PushProtocol {
 
     /** Parses a command received from the server using the current job-v1 wire contract. */
     fun parseWireCommand(payload: JSONObject): Command {
+        // Only servers older than this client (v0.7.x and earlier) send bundle_url without
+        // artifact_etag, so report the version mismatch instead of a malformed command.
+        if (payload.has("bundle_url") && !payload.has("artifact_etag")) {
+            throw versionMismatch()
+        }
         val command = decodeCommonCommand(payload, requiredString(payload, "artifact_url"))
         if (command.jobId == null) throw malformed("job_id is required")
         if (!payload.has("revision") || command.revision == 0L) {
@@ -396,6 +401,11 @@ object PushProtocol {
 
     private fun malformed(detail: String) =
         IllegalArgumentException("malformed_command: $detail")
+
+    private fun versionMismatch() = IllegalArgumentException(
+        "version_mismatch: STYLY-MDM server is older than this client " +
+            "(${BuildConfig.VERSION_NAME}); update the server to the same version",
+    )
 
     private fun optionalString(payload: JSONObject, field: String): String? {
         if (!payload.has(field) || payload.isNull(field)) return null

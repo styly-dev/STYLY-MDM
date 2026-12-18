@@ -8,6 +8,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from styly_mdm import server as mdm_server
 from styly_mdm.push_artifacts import ArtifactStore
 from styly_mdm.push_job_store import PushJobStore, now_ms
 from styly_mdm.push_job_manager import PushJobManager
@@ -17,6 +18,7 @@ from styly_mdm.push_runtime import PushRuntime
 from styly_mdm.push_transfer_leases import PushTransferLeases
 from styly_mdm.transfer_registry import TransferKey
 from push_test_helpers import operator_runtime
+from server_test_helpers import reset_server_state
 
 
 @asynccontextmanager
@@ -57,12 +59,16 @@ def artifact_runtime(tmp_path):
 
 @pytest.mark.asyncio
 async def test_artifact_http_range_etag_and_head(artifact_runtime):
-    runtime, artifact_id, digest, payload = artifact_runtime
-    lease = runtime.leases.issue(TransferKey("push", "D1", "job", 1), artifact_id).token
-    async with _artifact_server(runtime) as server:
+    _, artifact_id, digest, payload = artifact_runtime
+    async with TestServer(mdm_server.create_app()) as server:
+        runtime = server.app["push_runtime"]
+        lease = runtime.leases.issue(TransferKey("push", "D1", "job", 1), artifact_id).token
         async with aiohttp.ClientSession() as client:
             url = f"http://{server.host}:{server.port}/artifacts/{artifact_id}?lease={lease}"
-            response = await client.get(url, headers={"Accept-Encoding": "identity"})
+            response = await client.get(url, headers={
+                "Accept-Encoding": "identity",
+                "Host": f"pico-push.test:{server.port}",
+            })
             assert response.status == 200
             assert "Content-Encoding" not in response.headers
             assert await response.read() == payload

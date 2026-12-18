@@ -1,6 +1,8 @@
 """Tests for Push job packaging safety and the retired pre-job API boundary."""
 
+import hashlib
 import json
+import struct
 import uuid
 import zipfile
 
@@ -52,6 +54,71 @@ def test_zip_tree_stores_forward_slash_relative_names(tmp_path):
     with zipfile.ZipFile(dest_zip) as archive:
         assert set(archive.namelist()) == {"a.txt", "sub/b.txt"}
         assert archive.read("sub/b.txt") == b"BBB"
+
+
+def test_zip_tree_marks_zip64_directory_offset_for_android(tmp_path, monkeypatch):
+    # Force a ZIP64 end record with small files. CPython normally switches at 2 GiB.
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 128)
+    root = tmp_path / "src"
+    root.mkdir()
+    payload = bytes(range(256)) * 4
+    (root / "payload.bin").write_bytes(payload)
+    dest_zip = tmp_path / "zip64.zip"
+
+    server.zip_tree(root, dest_zip)
+
+    data = dest_zip.read_bytes()
+    assert data[-42:-38] == b"PK\x06\x07"
+    assert data[-22:-18] == b"PK\x05\x06"
+    assert struct.unpack_from("<I", data, len(data) - 6)[0] == 0xffffffff
+    with zipfile.ZipFile(dest_zip) as archive:
+        assert archive.read("payload.bin") == payload
+        assert archive.testzip() is None
+
+
+def test_zip_tree_preserves_classic_zip_directory_offset(tmp_path):
+    root = tmp_path / "src"
+    root.mkdir()
+    (root / "payload.txt").write_bytes(b"payload")
+    dest_zip = tmp_path / "classic.zip"
+
+    server.zip_tree(root, dest_zip)
+
+    data = dest_zip.read_bytes()
+    assert data[-22:-18] == b"PK\x05\x06"
+    assert struct.unpack_from("<I", data, len(data) - 6)[0] != 0xffffffff
+    with zipfile.ZipFile(dest_zip) as archive:
+        assert archive.read("payload.txt") == b"payload"
+
+
+def test_zip64_end_record_validation_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 128)
+    path = tmp_path / "invalid.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("payload.bin", bytes(range(256)) * 4)
+    data = bytearray(path.read_bytes())
+    assert data[-42:-38] == b"PK\x06\x07"
+    data[-42] ^= 1  # Corrupt the ZIP64 locator before publication.
+    path.write_bytes(data)
+
+    with pytest.raises(ValueError, match="invalid ZIP64 end records"):
+        server._mark_zip64_directory_offset(path)
+
+
+def test_zip64_existing_sentinel_is_left_unchanged(tmp_path, monkeypatch):
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 128)
+    path = tmp_path / "already-marked.zip"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("payload.bin", bytes(range(256)) * 4)
+    data = bytearray(path.read_bytes())
+    data[-6:-2] = b"\xff" * 4
+    path.write_bytes(data)
+
+    server._mark_zip64_directory_offset(path)
+
+    assert path.read_bytes() == data
+    with zipfile.ZipFile(path) as archive:
+        assert archive.read("payload.bin") == bytes(range(256)) * 4
 
 
 @pytest.mark.asyncio
@@ -120,6 +187,34 @@ async def _create_job(session, base, device_id):
     })
     assert response.status == 201
     return await response.json()
+
+
+@pytest.mark.asyncio
+async def test_job_publishes_zip64_compatibility_change_before_hashing(tmp_path, monkeypatch):
+    server._apply_data_dir(str(tmp_path))
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 128)
+    async with TestClient(TestServer(styly_mdm.create_app())) as client:
+        base = str(client.make_url("/"))[:-1]
+        device_id, device = await _registered_push_device(client.session, base)
+        try:
+            job = await _create_job(client.session, base, device_id)
+            payload = bytes(range(256)) * 4
+            form = aiohttp.FormData(quote_fields=False)
+            form.add_field("files", payload, filename="payload.bin")
+            response = await client.session.post(base + job["upload_url"], data=form)
+            assert response.status == 200
+            snapshot = await response.json()
+            runtime = client.server.app["push_runtime"]
+            record = await runtime.store.artifact_record(snapshot["artifact"]["artifact_id"])
+            path = runtime.artifacts.path_for_record(record)
+            data = path.read_bytes()
+            assert struct.unpack_from("<I", data, len(data) - 6)[0] == 0xffffffff
+            assert snapshot["artifact"]["byte_size"] == len(data)
+            assert snapshot["artifact"]["sha256"] == hashlib.sha256(data).hexdigest()
+            with zipfile.ZipFile(path) as archive:
+                assert archive.read("payload.bin") == payload
+        finally:
+            await device.close()
 
 
 @pytest.mark.asyncio

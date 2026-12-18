@@ -184,7 +184,11 @@ class PushJobCoordinatorIntegrationTest {
         }
 
         fun send(command: PushProtocol.Command) {
-            assertTrue(coordinator.handleServerMessage("EXECUTE_PUSH_FILES", command.toJson()))
+            send(command.toJson())
+        }
+
+        fun send(payload: JSONObject) {
+            assertTrue(coordinator.handleServerMessage("EXECUTE_PUSH_FILES", payload))
         }
 
         fun snapshot(): JSONObject {
@@ -234,6 +238,27 @@ class PushJobCoordinatorIntegrationTest {
         assertEquals(0, harness.workerRuns.get())
         assertEquals(null, harness.durableState.get().active)
         assertTrue(harness.snapshot().getJSONObject("push_runtime").isNull("active"))
+    }
+
+    @Test
+    fun `v0 7 0 shaped command is rejected as version mismatch without starting worker`() {
+        val harness = Harness()
+        harness.attach()
+        val command = command()
+        val legacy = command.toJson().apply {
+            remove("artifact_etag")
+            put("bundle_url", command.artifactUrl)
+        }
+
+        harness.send(legacy)
+        await { harness.messages.any { it.optString("type") == "PUSH_JOB_REJECTED" } }
+
+        val rejection = harness.messages.first { it.optString("type") == "PUSH_JOB_REJECTED" }
+        assertEquals("version_mismatch", rejection.getString("reason"))
+        assertFalse(rejection.getBoolean("retryable"))
+        assertEquals(command.jobId, rejection.getString("job_id"))
+        assertTrue(rejection.getString("detail").startsWith("version_mismatch:"))
+        assertEquals(0, harness.workerRuns.get())
     }
 
     @Test
@@ -659,6 +684,7 @@ class PushJobCoordinatorIntegrationTest {
 
         releaseWorker.countDown()
         await { harness.events.contains("save:failed") }
+        harness.snapshot() // Let the actor finish scheduling recovery after the failed save.
         assertFalse(harness.durableState.get().active?.interrupted == true)
         assertTrue(harness.messages.none { it.optString("type") == "PUSH_RECONCILE_REPORT" })
 
