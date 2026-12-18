@@ -2936,6 +2936,7 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                     "REBOOT_RESULT",
                     "POWER_OFF_RESULT",
                     "INSTALL_RESULT",
+                    "INSTALL_PERMISSION_RESULT",
                     "PUSH_FILES_RESULT",
                     "VERIFY_APK_RESULT",
                     "VERIFY_DIR_RESULT",
@@ -2962,14 +2963,13 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                             continue
                         data.pop("connection_id", None)
                         data["device_id"] = device_id
-                    # Fallback transfer-slot release: an older client that never
-                    # emits DOWNLOAD_COMPLETE, or a client whose download failed and
-                    # jumped straight to a terminal result, frees its slot here. A
-                    # no-op if DOWNLOAD_COMPLETE already released it. Each result only
-                    # ever frees its own job's slot.
+                    # Only legacy results and failures need fallback release.
+                    # Updated clients send DOWNLOAD_COMPLETE before installation.
+                    # A permission report must never settle a later transfer or self-update.
                     if device_id and msg_type == "INSTALL_RESULT":
-                        release_transfer_slot(device_id, "install_result", task=TASK_INSTALL)
-                        _clear_pending_self_update_on_install_result(device_id)
+                        if data.get("permission_status") not in ("pending", "skipped"):
+                            release_transfer_slot(device_id, "install_result", task=TASK_INSTALL)
+                            _clear_pending_self_update_on_install_result(device_id)
                     elif device_id and msg_type == "VERIFY_APK_RESULT":
                         if await _consume_self_update_verify(device_id, data):
                             continue
@@ -3842,6 +3842,9 @@ async def handle_install_apk(admin_ws: web.WebSocketResponse, data: dict):
     target_devices: list[str] = data.get("target_devices", [])
     apk_url: str = data.get("apk_url", "")
     apk_filename: str = data.get("apk_filename", "")
+    # Permission grants are an explicit per-distribution choice. Only the JSON
+    # boolean true opts in, so missing or malformed values stay side-effect free.
+    grant_permissions = data.get("grant_permissions") is True
 
     if not apk_url:
         await admin_ws.send_str(json.dumps({
@@ -3867,12 +3870,19 @@ async def handle_install_apk(admin_ws: web.WebSocketResponse, data: dict):
         "max_concurrent": MAX_CONCURRENT_TRANSFERS,
     }))
 
-    task = asyncio.create_task(_run_install_job(apk_url, apk_filename, target_ids))
+    task = asyncio.create_task(
+        _run_install_job(apk_url, apk_filename, target_ids, grant_permissions)
+    )
     _transfer_tasks.add(task)
     task.add_done_callback(_transfer_tasks.discard)
 
 
-async def _run_install_job(apk_url: str, apk_filename: str, target_ids: list[str]):
+async def _run_install_job(
+    apk_url: str,
+    apk_filename: str,
+    target_ids: list[str],
+    grant_permissions: bool = False,
+):
     """Fan out EXECUTE_INSTALL to target devices with bounded concurrency.
 
     Dispatch is gated on the server-wide transfer pool, so at most
@@ -3895,6 +3905,7 @@ async def _run_install_job(apk_url: str, apk_filename: str, target_ids: list[str
         "type": "EXECUTE_INSTALL",
         "apk_url": apk_url,
         "apk_filename": apk_filename,
+        "grant_permissions": grant_permissions,
     }
     # Reference hashes of the file being dispatched, so the client can verify the
     # download before invoking the installer (#39). Hashed once per job, not per

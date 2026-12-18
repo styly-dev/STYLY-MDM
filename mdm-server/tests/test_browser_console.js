@@ -62,6 +62,77 @@ test('single-target compatibility preserves URL and requires exact result correl
   assert.match(c.browserStatus.textContent, /1\/1 completed.*1 requested.*0 failed/);
 });
 
+test('Quick Install freezes the choice before upload and resets it for the next distribution', async () => {
+  const sent = [];
+  const c = vm.createContext({
+    uploadInProgress: false, selectedIds: new Set(['a', 'b']), onlineTargets: ids => ids,
+    deviceTaskState: {}, grantApkPermissions: { checked: false }, apkFile: {}, apkName: {},
+    ensureUploaded: async () => ({ apk_url: '/app.apk', apk_filename: 'app.apk' }),
+    wsSend(msg) { sent.push(msg); return true; },
+    updateTaskCell() {}, updateButtons() {}, addLog() {},
+  });
+  vm.runInContext(functionSource('sendInstall'), c);
+  c.sendInstall();
+  c.grantApkPermissions.checked = true;
+  await new Promise(setImmediate);
+  assert.equal(sent[0].grant_permissions, false);
+  assert.deepEqual([...sent[0].target_devices], ['a', 'b']);
+  c.grantApkPermissions.checked = false;
+  c.sendInstall();
+  await new Promise(setImmediate);
+  assert.equal(c.grantApkPermissions.checked, true);
+  c.sendInstall();
+  await new Promise(setImmediate);
+  assert.equal(sent[2].grant_permissions, true);
+});
+
+test('install success is immediate and permission replies belong to one install even for identical names', () => {
+  const timers = [];
+  const c = vm.createContext({
+    deviceTaskState: {}, updateTaskCell() {}, labelFor: id => id, addLog() {},
+    setTimeout(callback) { timers.push(callback); },
+  });
+  vm.runInContext(functionSource('handleMessage'), c);
+  const install = { type: 'INSTALL_RESULT', status: 'success', device_id: 'one', apk_filename: 'app.apk' };
+  const pending = { ...install, permission_status: 'pending', permission_id: 'a' };
+  const reply = { ...pending, type: 'INSTALL_PERMISSION_RESULT', permission_status: 'incomplete', permission_detail: 'ADB off' };
+  c.handleMessage(pending);
+  assert.equal(c.deviceTaskState.one.status, 'success');
+  assert.equal(c.deviceTaskState.one.permissionStatus, 'pending');
+  c.handleMessage({ ...pending, permission_id: 'b' });
+  c.handleMessage(reply);
+  timers.shift()();
+  assert.equal(c.deviceTaskState.one.permissionStatus, 'pending');
+  timers.shift()();
+  assert.equal(c.deviceTaskState.one.permissionStatus, 'unverified');
+  c.handleMessage({ ...reply, permission_id: 'b' });
+  assert.equal(c.deviceTaskState.one.permissionDetail, 'ADB off');
+  assert.equal(c.deviceTaskState.one.permissionStatus, 'incomplete');
+  c.handleMessage({ ...install, permission_status: 'skipped' });
+  assert.equal(c.deviceTaskState.one.permissionStatus, 'skipped');
+  c.handleMessage(install);
+  assert.equal(c.deviceTaskState.one.permissionStatus, 'unverified');
+});
+
+test('install progress distinguishes partial and unverified permission outcomes safely', () => {
+  assert.match(source, /id="grantApkPermissions" checked/);
+  const c = vm.createContext({
+    deviceTaskState: {
+      incomplete: { task: 'install', status: 'success', permissionStatus: 'incomplete',
+        permissionDetail: '<script>unsafe</script>', filename: 'app.apk' },
+      legacy: { task: 'install', status: 'success', permissionStatus: 'unverified' },
+    },
+    esc(text) { return String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'); },
+  });
+  vm.runInContext(functionSource('taskCellHtml'), c);
+  const incomplete = c.taskCellHtml('incomplete');
+  assert.match(incomplete, /installed/);
+  assert.match(incomplete, /permissions incomplete/);
+  assert.match(incomplete, /&lt;script&gt;unsafe&lt;\/script&gt;/);
+  assert.doesNotMatch(incomplete, /<script>/);
+  assert.match(c.taskCellHtml('legacy'), /permissions unverified/);
+});
+
 test('multi/group request snapshots all targets and handles mixed out-of-order results', () => {
   const c = harness();
   c.targetTab = 'groups';

@@ -204,8 +204,11 @@ or reboot — no reinstall needed. Missing or invalid values fall back to the de
 1. Open the web console using the server's LAN address, for example `http://192.168.1.5:7070`.
 2. Connected HMDs appear in the **Devices** table.
 3. Select target devices using the checkboxes (use the header checkbox to select all).
-4. In **Install APK**, choose an `.apk` file and click **Upload APK**.
-5. After upload completes, click **Install to Selected**. Offline devices in the selection are skipped automatically.
+4. In **Quick Install**, click **Choose File** and select an `.apk` file.
+5. Review **Grant all supported permissions, including special access** before each distribution. It defaults to on for both new installs and updates, including newly requested permissions and special access. Only distribute trusted APKs. Turn it off to skip grants without revoking existing access.
+6. Click **Install to Selected**. Offline devices in the selection are skipped automatically.
+
+Check the device result and Activity Log separately for installation and permission status. An installed app can still need permissions. The client uses only an already available local ADB shell. It never enables wireless debugging or answers authorization prompts. See [permission verification](docs/DEVELOPMENT.md#quick-install-permission-grants).
 
 Uploaded APKs are stored under `<data-dir>/apks/` (the data directory defaults to the directory the server is started from; see the configuration table above) and served to devices over the LAN. The MDM client downloads the APK and calls PICO Business SDK's silent install API, so Business Mode and the high-risk API manifest tag are required.
 
