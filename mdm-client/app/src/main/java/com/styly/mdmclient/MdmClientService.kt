@@ -757,7 +757,10 @@ class MdmClientService : Service() {
                     return@Thread
                 }
 
-                installApk(downloadedApk, resultName, archive, isSelfUpdate)
+                val grantHash = if (!isSelfUpdate && payload.opt("grant_permissions") == true) {
+                    expectedFullSha256.trim()
+                } else null
+                installApk(downloadedApk, resultName, archive, isSelfUpdate, grantHash)
             } catch (e: Throwable) {
                 // Throwable, not Exception: a self-update runs on this thread and can
                 // hit linkage Errors from the ToBService SDK (e.g. NoClassDefFoundError
@@ -840,6 +843,7 @@ class MdmClientService : Service() {
         apkFilename: String,
         archive: ArchiveIdentity?,
         isSelfUpdate: Boolean,
+        grantHash: String?,
     ) {
         val binder = ToBServiceHelper.getInstance().serviceBinder
         if (binder == null) {
@@ -955,15 +959,40 @@ class MdmClientService : Service() {
                                 if (result == 0) "install_callback_survived" else "install_failed"
                             )
                         }
-                        sendInstallResult(
-                            apkFilename,
-                            if (result == 0) "success" else "fail",
-                            error,
-                            result
-                        )
                         if (!apkFile.delete()) {
                             Log.w(TAG, "Failed to delete downloaded APK: ${apkFile.absolutePath}")
                         }
+                        if (result != 0 || isSelfUpdate) {
+                            sendInstallResult(apkFilename, if (result == 0) "success" else "fail", error, result)
+                            return
+                        }
+                        if (grantHash == null) {
+                            sendInstallResult(apkFilename, "success", "", result,
+                                permissionStatus = "skipped")
+                            return
+                        }
+                        val permissionId = UUID.randomUUID().toString()
+                        sendInstallResult(apkFilename, "success", "", result, "pending", permissionId)
+                        // Never block the TobService binder thread on hashing or local ADB.
+                        Thread {
+                            val permissions = try {
+                                checkNotNull(archive) { "Could not identify the downloaded APK" }
+                                InstallPermissions.afterInstall(
+                                    packageManager, archive.packageName, archive.versionCode,
+                                    grantHash, ::fileSha256
+                                ) { !serviceDestroyed }
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Could not verify permissions for $apkFilename", e)
+                                PermissionResult.incomplete(e.message ?: "Permission verification failed")
+                            }
+                            webSocketManager.sendMessage(JSONObject().apply {
+                                put("type", "INSTALL_PERMISSION_RESULT")
+                                put("apk_filename", apkFilename)
+                                put("permission_id", permissionId)
+                                put("permission_status", permissions.status)
+                                put("permission_detail", permissions.detail)
+                            })
+                        }.start()
                     }
                 }
             )
@@ -1366,10 +1395,14 @@ class MdmClientService : Service() {
         apkFilename: String,
         status: String,
         error: String,
-        resultCode: Int? = null
+        resultCode: Int? = null,
+        permissionStatus: String? = null,
+        permissionId: String? = null
     ) {
         val result = JSONObject().apply {
             put("type", "INSTALL_RESULT")
+            if (permissionStatus != null) put("permission_status", permissionStatus)
+            if (permissionId != null) put("permission_id", permissionId)
             put("status", status)
             put("apk_filename", apkFilename)
             if (error.isNotEmpty()) {

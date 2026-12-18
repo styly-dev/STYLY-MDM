@@ -405,15 +405,38 @@ def test_e2e_download_complete_and_install_result_release(tmp_path):
                     "target_devices": ["dev0", "dev1", "dev2"],
                     "apk_url": base + "/apks/x.apk",
                     "apk_filename": "x.apk",
+                    "grant_permissions": True,
                 })
 
                 # N == 1: only dev0 downloads; dev1/dev2 are gated.
-                assert await _recv_execute(d0) is not None
+                first = await _recv_execute(d0)
+                assert first is not None
+                assert first["grant_permissions"] is True
                 assert await _recv_execute(d1, timeout=0.3) is None
 
                 # Primary release: dev0 reports DOWNLOAD_COMPLETE -> dev1 dispatched.
                 await d0.send_json({"type": "DOWNLOAD_COMPLETE", "apk_filename": "x.apk"})
-                assert await _recv_execute(d1) is not None
+                second = await _recv_execute(d1)
+                assert second is not None and second["grant_permissions"] is True
+                assert await _recv_execute(d2, timeout=0.3) is None
+
+                # A previous job's permission verification can finish after dev1
+                # started this download. Forward it without releasing the new slot.
+                await d1.send_json({
+                    "type": "INSTALL_PERMISSION_RESULT", "permission_id": "old", "apk_filename": "previous.apk",
+                    "permission_status": "incomplete", "permission_detail": "Wireless ADB unavailable",
+                })
+                async def previous_result():
+                    while True:
+                        frame = await admin.receive_json()
+                        if frame["type"] == "INSTALL_PERMISSION_RESULT":
+                            return frame
+
+                result = await asyncio.wait_for(previous_result(), 2)
+                assert result["device_id"] == "dev1"
+                assert result["permission_id"] == "old"
+                assert result["permission_status"] == "incomplete"
+                assert result["permission_detail"] == "Wireless ADB unavailable"
                 assert await _recv_execute(d2, timeout=0.3) is None
 
                 # Fallback release: dev1 is an "older client" that only sends
@@ -456,7 +479,9 @@ def test_e2e_installing_state_arrives_before_the_terminal_result(tmp_path):
                     "apk_url": base + "/apks/x.apk",
                     "apk_filename": "x.apk",
                 })
-                assert await _recv_execute(d0) is not None
+                execute = await _recv_execute(d0)
+                assert execute is not None
+                assert execute["grant_permissions"] is False
 
                 await d0.send_json({"type": "DOWNLOAD_COMPLETE", "apk_filename": "x.apk"})
                 await d0.send_json({"type": "INSTALL_RESULT", "status": "success", "apk_filename": "x.apk"})
