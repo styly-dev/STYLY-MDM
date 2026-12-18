@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from styly_mdm import push_scheduler
+from styly_mdm import push_scheduler, push_transfer_leases
 from styly_mdm.push_scheduler import PushScheduler
 from styly_mdm.push_transfer_leases import PushTransferLeases
 from styly_mdm.transfer_registry import TransferKey, TransferRegistry
@@ -12,7 +12,6 @@ from styly_mdm.transfer_registry import TransferKey, TransferRegistry
 @pytest.mark.asyncio
 async def test_transfer_with_progress_is_not_capped_at_ten_minutes(tmp_path, monkeypatch):
     from push_test_helpers import claimed_job_context, dispatch_scheduler
-    from styly_mdm import push_transfer_leases
     from styly_mdm.push_scheduler import LiveSession
     import json
 
@@ -23,7 +22,6 @@ async def test_transfer_with_progress_is_not_capped_at_ten_minutes(tmp_path, mon
         real_loop_time = loop.time
         monkeypatch.setattr(loop, "time", lambda: clock.now)
         clock_source = SimpleNamespace(monotonic=lambda: clock.now)
-        monkeypatch.setattr(push_scheduler, "time", clock_source)
         monkeypatch.setattr(push_transfer_leases, "time", clock_source)
         leases = PushTransferLeases()
         registry = TransferRegistry(leases.revoke_now)
@@ -76,7 +74,7 @@ async def test_transfer_with_progress_is_not_capped_at_ten_minutes(tmp_path, mon
 
 def test_stalled_transfer_stops_http_stream_before_releasing_its_slot(monkeypatch):
     async def scenario():
-        monkeypatch.setattr(push_scheduler, "TRANSFER_IDLE_SECONDS", 0.01)
+        monkeypatch.setattr(push_transfer_leases, "TRANSFER_IDLE_SECONDS", 0.01)
         key = TransferKey("push", "D1", "job", 1)
         leases = PushTransferLeases()
         lease = leases.issue(key, "artifact")
@@ -147,6 +145,7 @@ def test_revoked_lease_releases_only_its_own_waiter(monkeypatch):
         lease = leases.issue(key, "artifact")
         scheduler = object.__new__(PushScheduler)
         scheduler.leases = leases
+        scheduler.reconciliation_timeout = 1800.0
         scheduler.transfer_registry = TransferRegistry(leases.revoke_now)
         future = asyncio.get_running_loop().create_future()
         scheduler.transfer_registry.register(key, future)
@@ -168,16 +167,35 @@ def test_revoked_lease_releases_only_its_own_waiter(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_acceptance_and_first_get_have_separate_bounded_windows(monkeypatch):
-    from styly_mdm import push_transfer_leases
-
+async def test_manifest_preparation_requires_acceptance_or_first_get(monkeypatch):
     clock = SimpleNamespace(now=0.0)
     monkeypatch.setattr(push_transfer_leases, "time", SimpleNamespace(monotonic=lambda: clock.now))
-    monkeypatch.setattr(push_scheduler, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    leases = PushTransferLeases()
+    silent, accepted, requested = [
+        leases.issue(TransferKey("push", device, "job", 1), "artifact", wait_for_manifest=True)
+        for device in ("D1", "D2", "D3")
+    ]
+
+    clock.now = 10
+    leases.accept(accepted.key, accepted.token)
+    clock.now = 20
+    assert await leases.claim("artifact", requested.token, asyncio.current_task(), object()) == "claimed"
+
+    clock.now = 60
+    assert leases.idle_seconds_remaining(silent, 1800) == 0
+    assert leases.idle_seconds_remaining(accepted, 1800) == 1800 - 50
+    assert leases.idle_seconds_remaining(requested, 1800) == 1800 - 40
+
+
+@pytest.mark.asyncio
+async def test_acceptance_and_first_get_have_separate_bounded_windows(monkeypatch):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(push_transfer_leases, "time", SimpleNamespace(monotonic=lambda: clock.now))
     leases = PushTransferLeases()
     lease = leases.issue(TransferKey("push", "D1", "job", 1), "artifact")
     scheduler = object.__new__(PushScheduler)
     scheduler.leases = leases
+    scheduler.reconciliation_timeout = 1800.0
     clock.now = 50
     leases.accept(lease.key, lease.token)
     clock.now = 109
@@ -205,8 +223,6 @@ async def test_acceptance_and_first_get_have_separate_bounded_windows(monkeypatc
 
 @pytest.mark.asyncio
 async def test_get_before_acceptance_and_replaced_lease_cannot_reset_clock(monkeypatch):
-    from styly_mdm import push_transfer_leases
-
     clock = SimpleNamespace(now=0.0)
     monkeypatch.setattr(push_transfer_leases, "time", SimpleNamespace(monotonic=lambda: clock.now))
     leases = PushTransferLeases()
@@ -232,18 +248,17 @@ async def test_get_before_acceptance_and_replaced_lease_cannot_reset_clock(monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("get_before_ack", [False, True])
+@pytest.mark.parametrize("legacy_zip", [False, True])
 async def test_dispatch_starts_preparation_at_ack_without_resetting_an_early_get(
-    tmp_path, monkeypatch, get_before_ack,
+    tmp_path, monkeypatch, get_before_ack, legacy_zip,
 ):
     from push_test_helpers import claimed_job_context, dispatch_scheduler
-    from styly_mdm import push_transfer_leases
     from styly_mdm.push_scheduler import LiveSession
 
     clock = SimpleNamespace(now=0.0)
     clock_source = SimpleNamespace(monotonic=lambda: clock.now)
-    monkeypatch.setattr(push_scheduler, "time", clock_source)
     monkeypatch.setattr(push_transfer_leases, "time", clock_source)
-    async with claimed_job_context(tmp_path) as (manager, capabilities, snapshot, claimed):
+    async with claimed_job_context(tmp_path, legacy_zip=legacy_zip) as (manager, capabilities, snapshot, claimed):
         leases = PushTransferLeases()
         registry = TransferRegistry(leases.revoke_now)
         sessions = {}
@@ -284,6 +299,8 @@ async def test_dispatch_starts_preparation_at_ack_without_resetting_an_early_get
             assert leases.last_progress(key) == 0
             if get_before_ack:
                 clock.now = 20
+                if not legacy_zip:
+                    leases.manifest_ready(token)
                 assert await leases.claim(
                     snapshot["artifact"]["artifact_id"], token, task, object(),
                 ) == "claimed"
@@ -314,8 +331,6 @@ async def test_dispatch_starts_preparation_at_ack_without_resetting_an_early_get
 @pytest.mark.asyncio
 @pytest.mark.parametrize("replace", [False, True])
 async def test_claim_revocation_while_waiting_for_previous_http_exit(monkeypatch, replace):
-    from styly_mdm import push_transfer_leases
-
     clock = SimpleNamespace(now=0.0)
     monkeypatch.setattr(push_transfer_leases, "time", SimpleNamespace(monotonic=lambda: clock.now))
     leases = PushTransferLeases()

@@ -4,15 +4,16 @@ import uuid
 import pytest
 from styly_mdm.push_job_store import StoreConflict, now_ms
 from styly_mdm.push_jobs import ProtocolMode, canonicalize_create_request
-from push_test_helpers import completed, manager
+from push_test_helpers import completed, manager, publish_manifest
 
 # Retry targets only online devices; these unit tests treat every target as online.
 ONLINE = {'success', 'failed', 'interrupted', 'unknown', 'cancelled', 'active'}
 
 
 @pytest.mark.asyncio
-async def test_retry_selects_unsuccessful_targets_preserving_history_and_fence(manager, tmp_path):
-    original = await completed(manager, tmp_path)
+@pytest.mark.parametrize('legacy_zip', [False, True])
+async def test_retry_selects_unsuccessful_targets_preserving_history_and_fence(manager, tmp_path, legacy_zip):
+    original = await completed(manager, tmp_path, legacy_zip=legacy_zip)
     created, retry = await manager.retry_failed(original['job_id'], str(uuid.uuid4()), artifact_root=tmp_path, target_devices=ONLINE, online_devices=ONLINE)
     assert created and retry['job_id'] != original['job_id']
     assert retry['state'] == 'ready' and retry['dispatch_enabled'] is False
@@ -44,15 +45,17 @@ async def test_retry_idempotency_survives_original_result_change(manager, tmp_pa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('unavailable', ['deleted', 'missing', 'truncated'])
-async def test_retry_rejects_unavailable_artifact_atomically(manager, tmp_path, unavailable):
-    original = await completed(manager, tmp_path)
+@pytest.mark.parametrize('legacy_zip', [False, True])
+async def test_retry_rejects_unavailable_artifact_atomically(manager, tmp_path, unavailable, legacy_zip):
+    original = await completed(manager, tmp_path, legacy_zip=legacy_zip)
     artifact_id = original['artifact']['artifact_id']
+    path = tmp_path / f'{artifact_id}.zip' if legacy_zip else tmp_path / artifact_id / 'data'
     if unavailable == 'deleted':
         await manager.store._call(lambda conn: conn.execute("UPDATE push_artifacts SET retention_state='deleted' WHERE artifact_id=?", (artifact_id,)))
     elif unavailable == 'missing':
-        (tmp_path / (artifact_id + '.zip')).unlink()
+        path.unlink()
     else:
-        (tmp_path / (artifact_id + '.zip')).write_bytes(b'')
+        path.write_bytes(b'')
     with pytest.raises(StoreConflict, match='artifact'):
         await manager.retry_failed(original['job_id'], str(uuid.uuid4()), artifact_root=tmp_path, target_devices=ONLINE, online_devices=ONLINE)
     assert await manager.store._call(lambda conn: conn.execute('SELECT COUNT(*) FROM push_jobs').fetchone()[0]) == 1
@@ -64,7 +67,7 @@ async def test_retry_ready_job_prevents_gc_past_original_deadline(manager, tmp_p
     await manager.store._call(lambda conn: conn.execute("UPDATE push_job_devices SET state='failed' WHERE device_id='active'"))
     _, retry = await manager.retry_failed(original['job_id'], str(uuid.uuid4()), artifact_root=tmp_path, target_devices=ONLINE, online_devices=ONLINE)
     assert manager.gc_artifacts_sync(tmp_path, retry_window_ms=0, timestamp=now_ms() + 1) == []
-    assert (tmp_path / (retry['artifact']['artifact_id'] + '.zip')).is_file()
+    assert (tmp_path / retry['artifact']['artifact_id'] / 'data').is_file()
 
 
 @pytest.mark.asyncio
@@ -90,9 +93,9 @@ async def test_shared_artifact_gc_uses_latest_reference_end(manager, tmp_path, t
     await manager.store._call(finish)
     assert (await manager.store.artifact_record(artifact_id))['retention_state'] == 'retained'
     assert manager.gc_artifacts_sync(tmp_path, retry_window_ms=100, timestamp=299) == []
-    assert (tmp_path / (artifact_id + '.zip')).is_file()
+    assert (tmp_path / artifact_id / 'data').is_file()
     assert manager.gc_artifacts_sync(tmp_path, retry_window_ms=100, timestamp=300) == [artifact_id]
-    assert not (tmp_path / (artifact_id + '.zip')).exists()
+    assert not (tmp_path / artifact_id).exists()
 
 
 @pytest.mark.asyncio
@@ -139,13 +142,7 @@ async def test_retry_skips_targets_superseded_by_later_overlapping_work(
         (original['created_at'] + 1000, newer['job_id'])))
     if newer_completed:
         job_id = newer['job_id']
-        await manager.store.start_upload(job_id)
-        await manager.store.mark_packaging(job_id, 1, 4)
-        await manager.store.publish_artifact(job_id, {
-            'artifact_id': str(uuid.uuid4()), 'storage_name': 'newer.zip',
-            'display_filename': 'newer.zip', 'byte_size': 4,
-            'sha256': 'b' * 64, 'entry_count': 1,
-        })
+        await publish_manifest(manager.store, job_id, b"new!")
         await manager.store.enable_dispatch(job_id)
         for device_id in ('failed', 'interrupted'):
             assert (await manager.claim_next([device_id]))['job']['job_id'] == job_id

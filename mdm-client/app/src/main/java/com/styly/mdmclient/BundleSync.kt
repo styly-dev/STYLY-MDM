@@ -72,7 +72,10 @@ object BundleSync {
         }
 
         var deleted = 0
-        for (entry in destinationEntriesBottomUp(destinationRoot)) {
+        val entries = destinationEntriesBottomUp(destinationRoot) {
+            IllegalStateException("apply_failed: could not list destination directory")
+        }
+        for (entry in entries) {
             val relative = entry.relativeTo(destinationRoot).path.replace(File.separatorChar, '/')
             if (Files.isSymbolicLink(entry.toPath())) {
                 if (relative in stagedFiles || relative in stagedDirectories) {
@@ -103,34 +106,16 @@ object BundleSync {
     }
 
     private fun requireSafeAncestors(root: File, target: File) {
-        val rootPath = root.canonicalPath
-        val canonicalTarget = target.canonicalFile
-        if (canonicalTarget.path == rootPath ||
-            !canonicalTarget.path.startsWith(rootPath + File.separator)
-        ) {
-            throw IllegalStateException("invalid_destination: destination entry escapes its root")
-        }
-        var current: File? = target.absoluteFile
-        while (current != null && current.absolutePath != root.absolutePath) {
-            if (current.exists() && Files.isSymbolicLink(current.toPath())) {
+        fun rejectExistingLink(entry: File) {
+            if (entry.exists() && Files.isSymbolicLink(entry.toPath())) {
                 throw IllegalStateException("invalid_destination: destination path contains a symbolic link")
             }
-            current = current.parentFile
         }
-    }
-
-    /** Collect bottom-up without following directory symbolic links. */
-    private fun destinationEntriesBottomUp(root: File): List<File> {
-        val entries = ArrayList<File>()
-        fun visit(directory: File) {
-            val children = directory.listFiles()
-                ?: throw IllegalStateException("apply_failed: could not list destination directory")
-            for (child in children) {
-                if (!Files.isSymbolicLink(child.toPath()) && child.isDirectory) visit(child)
-                entries.add(child)
-            }
-        }
-        visit(root)
-        return entries
+        checkDestinationPath(
+            root, target,
+            onEscape = { throw IllegalStateException("invalid_destination: destination entry escapes its root") },
+            checkParent = ::rejectExistingLink,
+        )
+        rejectExistingLink(target)
     }
 }

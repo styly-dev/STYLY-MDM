@@ -10,6 +10,7 @@ import styly_mdm.push_jobs as push_jobs
 from styly_mdm.push_jobs import (
     CAP_PUSH_JOB_ID_V1,
     DeviceState,
+    InvalidTransition,
     JobState,
     PushJobError,
     aggregate_device_states,
@@ -19,7 +20,16 @@ from styly_mdm.push_jobs import (
     destinations_overlap,
     parse_capabilities,
     validate_device_transition,
+    validate_job_transition,
 )
+
+
+def test_new_uploads_skip_legacy_packaging():
+    validate_job_transition(JobState.UPLOADING, JobState.READY)
+    with pytest.raises(InvalidTransition):
+        validate_job_transition(JobState.UPLOADING, JobState.PACKAGING)
+    with pytest.raises(InvalidTransition):
+        validate_job_transition(JobState.PACKAGING, JobState.READY)
 
 
 def test_strenum_members_keep_string_semantics():

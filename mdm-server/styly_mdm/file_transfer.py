@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -33,21 +34,22 @@ def parse_open_ended_range(value: str, total: int) -> tuple[int, int] | None:
 
 async def stream_file(
     request: web.Request,
-    path: Path,
+    source: Path | bytes,
     total: int,
     sha256: str,
     *,
     cache_control: str,
+    content_type: str = "application/zip",
     on_progress: Callable[[int], None] | None = None,
     write_timeout_seconds: float | None = None,
 ) -> web.StreamResponse:
-    """Serve a file with one shared validator, range, and streaming implementation."""
+    """Serve a file or verified manifest bytes with the same HTTP and lease behavior."""
     etag = strong_etag(sha256)
     headers = {
         "ETag": etag,
         "Accept-Ranges": "bytes",
         "Cache-Control": cache_control,
-        "Content-Type": "application/zip",
+        "Content-Type": content_type,
     }
     if not if_match_satisfied(request.headers.get("If-Match"), etag):
         headers["Content-Length"] = "0"
@@ -82,7 +84,10 @@ async def stream_file(
     await response.prepare(request)
     try:
         if request.method != "HEAD":
-            handle = await asyncio.to_thread(path.open, "rb")
+            if isinstance(source, bytes):
+                handle = io.BytesIO(source)
+            else:
+                handle = await asyncio.to_thread(source.open, "rb")
             try:
                 await asyncio.to_thread(handle.seek, start)
                 remaining = body_length

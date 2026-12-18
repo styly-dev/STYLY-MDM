@@ -1,6 +1,7 @@
 """Shared Push job scenarios and deterministic runtime test doubles."""
 
 import asyncio
+import hashlib
 import json
 import uuid
 from contextlib import asynccontextmanager
@@ -19,7 +20,7 @@ from styly_mdm.push_transfer_leases import PushTransferLeases
 from styly_mdm.transfer_registry import TransferRegistry
 
 
-CAPS = frozenset({'push_job_id_v1', 'push_resume_v1'})
+CAPS = frozenset({'push_job_id_v1', 'push_resume_v1', 'push_manifest_v1'})
 
 
 @pytest.fixture
@@ -60,25 +61,57 @@ def push_request(device_id: str) -> dict:
     }
 
 
-async def ready_job(store, manager):
+async def publish_manifest(store, job_id, data=b"x", *, root=None, filename="content.bin"):
+    """Publish real data and manifest files through the production upload path."""
+    await store.start_upload(job_id)
+    artifacts = ArtifactStore(store.path.parent)
+    artifacts.artifact_root = root or store.path.parent
+    artifacts.artifact_root.mkdir(parents=True, exist_ok=True)
+    part = artifacts.work_dir(job_id) / "data.part"
+    part.write_bytes(data)
+    manifest = json.dumps({
+        "version": 1,
+        "files": [{"path": filename, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}],
+    }, separators=(",", ":")).encode()
+    artifact = artifacts.publish_manifest_stream(job_id, part, manifest, filename, 1, len(data))
+    return await store.publish_artifact(job_id, artifact)
+
+
+async def seed_legacy_zip(store, job_id, data=b"x", *, root=None):
+    """Seed the on-disk bytes and database rows of a pre-schema-4 ZIP job."""
+    artifact_id = str(uuid.uuid4())
+    storage_name = f"{artifact_id}.zip"
+    (root or store.path.parent).joinpath(storage_name).write_bytes(data)
+    timestamp = now_ms()
+
+    def seed(conn):
+        conn.execute(
+            "INSERT INTO push_artifacts(artifact_id, storage_name, display_filename, "
+            "byte_size, sha256, entry_count, created_at) VALUES (?, ?, 'content.zip', ?, ?, 1, ?)",
+            (artifact_id, storage_name, len(data), hashlib.sha256(data).hexdigest(), timestamp),
+        )
+        conn.execute(
+            "UPDATE push_jobs SET state='ready', artifact_id=?, actual_file_count=1, "
+            "actual_total_bytes=?, upload_started_at=?, packaging_started_at=?, ready_at=?, "
+            "revision=revision+3, updated_at=? WHERE job_id=?",
+            (artifact_id, len(data), timestamp, timestamp, timestamp, timestamp, job_id),
+        )
+    await store._call(seed)
+    return await store.get_snapshot(job_id)
+
+
+async def ready_job(store, manager, *, legacy_zip=False):
     _, created = await manager.store.create_job(
-        request(), {"D1": (ProtocolMode.JOB_V1, {"push_job_id_v1"})}, 60_000,
+        request(), {"D1": (ProtocolMode.JOB_V1, CAPS)}, 60_000,
     )
     job_id = created["job_id"]
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 1)
-    return await store.publish_artifact(job_id, {
-        "artifact_id": str(uuid.uuid4()),
-        "storage_name": str(uuid.uuid4()) + ".zip",
-        "display_filename": "content.zip",
-        "byte_size": 1,
-        "sha256": "a" * 64,
-        "entry_count": 1,
-    })
+    if legacy_zip:
+        return await seed_legacy_zip(store, job_id)
+    return await publish_manifest(store, job_id)
 
 
-async def downloading_job(store, manager):
-    ready = await ready_job(store, manager)
+async def downloading_job(store, manager, *, legacy_zip=False):
+    ready = await ready_job(store, manager, legacy_zip=legacy_zip)
     job_id = ready["job_id"]
     await manager.store.enable_dispatch(job_id)
     claimed = await manager.claim_next(["D1"])
@@ -98,23 +131,14 @@ async def downloading_job(store, manager):
 
 
 @asynccontextmanager
-async def claimed_job_context(tmp_path):
+async def claimed_job_context(tmp_path, *, legacy_zip=False):
     """Own a manager and an enabled resume-capable job claimed for dispatch."""
     store = PushJobStore(tmp_path / "jobs.sqlite3")
     manager = PushJobManager(store)
     capabilities = CAPS
     try:
-        _, job = await manager.store.create_job(
-            request(), {"D1": (ProtocolMode.JOB_V1, capabilities)}, 60_000,
-        )
-        job_id = job["job_id"]
-        await store.start_upload(job_id)
-        await store.mark_packaging(job_id, 1, 1)
-        snapshot = await store.publish_artifact(job_id, {
-            "artifact_id": str(uuid.uuid4()), "storage_name": "content.zip",
-            "display_filename": "content.zip", "byte_size": 1,
-            "sha256": "a" * 64, "entry_count": 1,
-        })
+        snapshot = await ready_job(store, manager, legacy_zip=legacy_zip)
+        job_id = snapshot["job_id"]
         await manager.store.enable_dispatch(job_id)
         claimed = await manager.claim_next(["D1"])
         assert claimed is not None
@@ -132,7 +156,7 @@ async def timed_out_job(manager):
     return await manager.get_snapshot(active['job_id'])
 
 
-async def completed(manager, root):
+async def completed(manager, root, *, legacy_zip=False):
     states = {'success': ('succeeded', None), 'failed': ('failed', 'download_failed'),
               'interrupted': ('interrupted', 'restart'), 'unknown': ('unconfirmed', 'timeout'),
               'cancelled': ('failed', 'cancelled'), 'active': ('downloading', None)}
@@ -141,17 +165,13 @@ async def completed(manager, root):
         'mode': 'sync', 'dest_path': '/sdcard/STYLY/content',
         'source': {'display_name': 'content', 'declared_file_count': 1, 'declared_total_bytes': 4},
     })
+    capabilities = ['push_job_id_v1', 'push_resume_v1'] if legacy_zip else CAPS
     _, job = await manager.store.create_job(request, {
-        device: (ProtocolMode.JOB_V1, ['push_job_id_v1']) for device in states}, 600_000)
+        device: (ProtocolMode.JOB_V1, capabilities) for device in states}, 600_000)
     job_id = job['job_id']
-    await manager.store.start_upload(job_id)
-    await manager.store.mark_packaging(job_id, 1, 4)
-    artifact_id = str(uuid.uuid4())
-    (root / (artifact_id + '.zip')).write_bytes(b'data')
-    await manager.store.publish_artifact(job_id, {
-        'artifact_id': artifact_id, 'storage_name': artifact_id + '.zip',
-        'display_filename': 'content.zip', 'byte_size': 4, 'sha256': 'a' * 64, 'entry_count': 1,
-    })
+    publish = seed_legacy_zip if legacy_zip else publish_manifest
+    await publish(manager.store, job_id, b'data', root=root)
+
     def settle(conn):
         conn.execute("UPDATE push_jobs SET state='completed_with_errors', terminal_at=1 WHERE job_id=?", (job_id,))
         for device, (state, code) in states.items():

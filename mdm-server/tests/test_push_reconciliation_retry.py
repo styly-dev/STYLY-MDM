@@ -10,7 +10,7 @@ import pytest_asyncio
 from styly_mdm import push_scheduler
 from styly_mdm.push_job_manager import PushJobManager
 from styly_mdm.push_scheduler import LiveSession, PushScheduler
-from styly_mdm.push_transfer_leases import PushTransferLeases
+from styly_mdm.push_transfer_leases import PushTransferLeases, TRANSFER_IDLE_SECONDS
 from styly_mdm.transfer_registry import TransferKey, TransferRegistry
 from push_test_helpers import downloading_job, manager, operator_runtime, timed_out_job
 
@@ -301,7 +301,7 @@ async def test_transfer_stall_starts_bounded_checks_after_releasing_http(probes,
     future = asyncio.get_running_loop().create_future()
     h.scheduler.transfer_registry.register(key, future)
     lease = h.scheduler.leases.issue(key, active["artifact"]["artifact_id"])
-    lease.last_progress -= push_scheduler.TRANSFER_IDLE_SECONDS + 1
+    lease.last_progress -= TRANSFER_IDLE_SECONDS + 1
     send = h.ws.send_str
 
     async def send_after_release(message):

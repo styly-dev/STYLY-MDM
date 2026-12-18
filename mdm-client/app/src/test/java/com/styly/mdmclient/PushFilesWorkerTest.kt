@@ -1,5 +1,14 @@
 package com.styly.mdmclient
 
+import com.styly.mdmclient.PushWorkerTestFixtures.TestHttpServer
+import com.styly.mdmclient.PushWorkerTestFixtures.command
+import com.styly.mdmclient.PushWorkerTestFixtures.completedResult
+import com.styly.mdmclient.PushWorkerTestFixtures.interruptedOutcome
+import com.styly.mdmclient.PushWorkerTestFixtures.partialHttpResponse
+import com.styly.mdmclient.PushWorkerTestFixtures.response
+import com.styly.mdmclient.PushWorkerTestFixtures.sha256
+import com.styly.mdmclient.PushWorkerTestFixtures.worker
+import com.styly.mdmclient.PushWorkerTestFixtures.workerCallbacks
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -13,9 +22,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.net.SocketException
 import java.net.SocketTimeoutException
-import java.security.MessageDigest
+import java.nio.file.Files
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -620,61 +628,6 @@ class PushFilesWorkerTest {
         return archive
     }
 
-    private fun PushFilesWorker.Execution.completedResult(): PushProtocol.Result =
-        (outcome as? PushFilesWorker.Outcome.Completed)?.result
-            ?: error("Expected a completed worker outcome, got $outcome")
-
-    private fun PushFilesWorker.Execution.interruptedOutcome(): PushFilesWorker.Outcome.Interrupted =
-        outcome as? PushFilesWorker.Outcome.Interrupted
-            ?: error("Expected an interrupted worker outcome, got $outcome")
-
-    private fun command(
-        artifactUrl: String = "http://server/artifacts/value",
-        artifactSize: Long = 42,
-        artifactSha256: String = "a".repeat(64),
-    ) = pushTestCommand(
-        artifactUrl = artifactUrl,
-        artifactSize = artifactSize,
-        artifactSha256 = artifactSha256,
-        revision = 7L,
-        artifactEtag = "\"v1\"",
-    )
-
-    private fun worker(
-        work: File,
-        destinationProvider: ((String) -> File)? = null,
-        retryDelay: (Long) -> Unit = { Thread.sleep(it) },
-        monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000L },
-        noProgressTimeoutMs: Long = PushFilesWorker.DOWNLOAD_NO_PROGRESS_TIMEOUT_MS,
-        digestFactory: (File) -> PartialFileDigest = ::PartialFileDigest,
-    ) = PushFilesWorker(
-        hasExternalStorageAccess = { true },
-        attemptDirectoryProvider = { work },
-        destinationProvider = destinationProvider,
-        retryDelay = retryDelay,
-        monotonicMillis = monotonicMillis,
-        noProgressTimeoutMs = noProgressTimeoutMs,
-        digestFactory = digestFactory,
-    )
-
-    private fun workerCallbacks(
-        events: MutableList<String>? = null,
-        onTransferComplete: (Long) -> Unit = { events?.add("transfer") },
-        onValidated: () -> Unit = { events?.add("validated") },
-        onValidationStart: () -> Unit = { events?.add("validation_start") },
-        beforeApply: () -> Boolean = { events?.add("before_apply"); true },
-    ) = PushFilesWorker.Callbacks(
-        onTransferComplete = onTransferComplete,
-        onValidated = onValidated,
-        onValidationStart = onValidationStart,
-        beforeApply = beforeApply,
-    )
-
-    private fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(bytes)
-            .joinToString("") { "%02x".format(it) }
-
     private fun seedResume(
         work: File,
         command: PushProtocol.Command,
@@ -785,51 +738,6 @@ class PushFilesWorkerTest {
         },
     )
 
-    private fun response(head: String, body: ByteArray = byteArrayOf()) =
-        head.trimEnd('\r', '\n').toByteArray(Charsets.US_ASCII) to body
-
-    private class TestHttpServer(
-        private val responses: List<Pair<ByteArray, ByteArray>>,
-    ) : AutoCloseable {
-        private val server = ServerSocket(0, responses.size, InetAddress.getLoopbackAddress())
-        val url = "http://127.0.0.1:${server.localPort}/artifact.zip"
-        val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
-        val request: String get() = requests.firstOrNull().orEmpty()
-        @Volatile var responseBytesWritten = 0
-            private set
-
-        private val thread = Thread({
-            try {
-                responses.forEach { (head, body) ->
-                    server.accept().use { client ->
-                        val reader = client.getInputStream().bufferedReader(Charsets.US_ASCII)
-                        requests += buildList {
-                            while (true) {
-                                val line = reader.readLine() ?: break
-                                if (line.isEmpty()) break
-                                add(line)
-                            }
-                        }.joinToString("\n")
-                        client.getOutputStream().use { output ->
-                            output.write(head)
-                            output.write("\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
-                            output.write(body)
-                            output.flush()
-                            responseBytesWritten += body.size
-                        }
-                    }
-                }
-            } catch (error: SocketException) {
-                if (!server.isClosed) throw error
-            }
-        }, "push-worker-test-http").apply { start() }
-
-        override fun close() {
-            server.close()
-            thread.join(5_000)
-        }
-    }
-
     @Test
     fun `missing all-files access returns a stable permission failure before file work`() {
         val work = File(tmp.root, "permission-denied")
@@ -906,6 +814,34 @@ class PushFilesWorkerTest {
             assertTrue(server.request.contains("If-Match: \"v1\""))
             assertEquals(remaining.size, server.responseBytesWritten)
             assertEquals("resume-proof", File(destination, "content.txt").readText())
+        }
+    }
+
+    @Test
+    fun `ZIP resume completes when a range ends before the artifact`() {
+        val archive = zip("content.txt" to "split-range-proof").readBytes()
+        val firstSplit = archive.size / 3
+        val secondSplit = archive.size * 2 / 3
+        val destination = tmp.newFolder("zip-split-range-destination")
+        val work = File(tmp.root, "zip-split-range-work")
+        val responses = listOf(
+            partialHttpResponse(archive, firstSplit, "\"v1\"", secondSplit - 1),
+            partialHttpResponse(archive, secondSplit, "\"v1\""),
+        )
+        TestHttpServer(responses).use { server ->
+            val command = command(
+                artifactUrl = server.url,
+                artifactSize = archive.size.toLong(),
+                artifactSha256 = sha256(archive),
+            )
+            seedResume(work, command, archive.copyOfRange(0, firstSplit))
+            val result = worker(work, { destination }, retryDelay = {})
+                .execute(command, workerCallbacks()).completedResult()
+
+            assertEquals(result.detail, "success", result.status)
+            assertTrue(server.requests[0].contains("Range: bytes=$firstSplit-"))
+            assertTrue(server.requests[1].contains("Range: bytes=$secondSplit-"))
+            assertEquals("split-range-proof", File(destination, "content.txt").readText())
         }
     }
 
@@ -1651,6 +1587,29 @@ class PushFilesWorkerTest {
             staging,
         )
         assertEquals("payload", File(staging, "a/b.txt").readText())
+    }
+
+    @Test
+    fun `ZIP extraction replaces a staging symlink without clearing its target`() {
+        val outside = tmp.newFolder("zip-outside")
+        val sentinel = File(outside, "keep.txt").apply { writeText("keep") }
+        val staging = File(tmp.root, "zip-staging")
+        Files.createSymbolicLink(staging.toPath(), outside.toPath())
+
+        PushFilesWorker().validateAndExtract(zip("new.txt" to "payload"), staging)
+
+        assertEquals("keep", sentinel.readText())
+        assertFalse(Files.isSymbolicLink(staging.toPath()))
+        assertEquals("payload", File(staging, "new.txt").readText())
+    }
+
+    @Test
+    fun `ZIP staging reset failures are validation errors`() {
+        val staging = File(tmp.newFile("blocked-parent"), "staging")
+        val error = assertThrows(PushWorkerException::class.java) {
+            PushFilesWorker().validateAndExtract(zip("new.txt" to "payload"), staging)
+        }
+        assertEquals("validation_failed", error.code)
     }
 
     @Test
