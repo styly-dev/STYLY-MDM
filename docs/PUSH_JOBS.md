@@ -246,7 +246,10 @@ only updates an older client's APK. The client therefore rejects a live job-v1
 command without `artifact_url`, a positive `revision`, and a strong `artifact_etag`
 as malformed, and compares replays by exact execution fields. Job-v1 commands no
 longer duplicate `artifact_url` as `bundle_url`. Live identity-less commands are
-rejected. Saved job-v1 commands also require
+rejected. A live command that still carries `bundle_url` without `artifact_etag` comes
+from a server older than the client (v0.7.x and earlier); the client rejects it with
+reason `version_mismatch` and a detail telling the operator to update the server,
+instead of `malformed_command`. Saved job-v1 commands also require
 `artifact_url`, which the released Issue #91 client (v0.6.0) already persisted.
 Durable state written by that client still loads: its active work, which has no revision, closes as
 `client_restarted` instead of resuming, and its receipts still answer result

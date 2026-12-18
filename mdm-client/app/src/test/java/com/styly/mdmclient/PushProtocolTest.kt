@@ -56,7 +56,7 @@ class PushProtocolTest {
 
     @Test
     fun `live wire rejects identity-less legacy command`() {
-        assertThrows(IllegalArgumentException::class.java) {
+        val error = assertThrows(IllegalArgumentException::class.java) {
             PushProtocol.parseWireCommand(
                 JSONObject().apply {
                     put("bundle_url", "http://server/legacy.zip")
@@ -64,6 +64,28 @@ class PushProtocolTest {
                 },
             )
         }
+        assertTrue(error.message!!.startsWith("version_mismatch:"))
+    }
+
+    @Test
+    fun `v0 7 0 shaped command reports server version mismatch`() {
+        val value = payload().apply {
+            remove("artifact_etag")
+            put("bundle_url", getString("artifact_url"))
+        }
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            PushProtocol.parseWireCommand(value)
+        }
+        assertTrue(error.message!!.startsWith("version_mismatch:"))
+        assertTrue(error.message!!.contains(BuildConfig.VERSION_NAME))
+    }
+
+    @Test
+    fun `missing artifact etag without bundle url stays malformed`() {
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            PushProtocol.parseWireCommand(payload().apply { remove("artifact_etag") })
+        }
+        assertEquals("malformed_command: job-v1 artifact_etag is required", error.message)
     }
 
     @Test
