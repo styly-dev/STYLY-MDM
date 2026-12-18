@@ -126,6 +126,7 @@ async def test_dispatch_failure_does_not_retry(setup_control):
     c, admin, device, devices = setup_control
     device.fail = True
     await c.dispatch(admin, request(), devices)
+    await asyncio.gather(*list(c.send_tasks))  # Python 3.11 finishes send tasks later
     assert admin.sent[0]["status"] == "fail"
     assert c.pending == {}
 
@@ -230,6 +231,7 @@ async def test_busy_and_send_failure_do_not_block_other_headsets(setup_control):
     devices["healthy"] = {**devices["headset"], "ws": healthy}
     await c.dispatch(admin, request(action="status"), devices)
     await c.dispatch(admin, request(request_id="b" * 32, target_devices=["headset", "failed", "healthy"]), devices)
+    await asyncio.gather(*list(c.send_tasks))  # Python 3.11 finishes send tasks later
     assert len(busy.sent) == 1
     assert len(healthy.sent) == 1
     assert {m["device_id"] for m in admin.sent} == {"headset", "failed"}
