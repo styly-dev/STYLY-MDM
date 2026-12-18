@@ -678,6 +678,7 @@ class WebSocketManager internal constructor(
                 put("device_id", identity.deviceId)
                 put("process_instance_id", pushFields!!.getString("process_instance_id"))
                 val capabilities = JSONArray(pushFields.getJSONArray("capabilities").toString())
+                capabilities.put(NativeRecordingControl.CAPABILITY)
                 capabilities.put(CONFIGURATION_SUMMARY_CAPABILITY)
                 if (supportsPico4UltraEnterpriseSettings()) {
                     capabilities.put(CONFIGURATION_PACKAGES_CAPABILITY)

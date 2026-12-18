@@ -100,6 +100,7 @@ function receiveGroupList(context, groups, source = 'ws') {
 function disconnectConsole(context) {
   Object.assign(context, {
     ws: null, WebSocket: class {}, location: { protocol: 'http:', host: 'localhost' }, checkAdminHost() {},
+    recordingControls: null,
   });
   vm.runInContext(functionSource('connect'), context);
   context.connect();
@@ -128,6 +129,7 @@ function makeConnectionContext(probeResponse) {
     pendingGroupCreates: new Set(),
     pendingSelection: null,
     membershipSave: null,
+    recordingControls: null,
     reconnectTimer: null,
     clearTimeout() {},
     setConnStatus() {},

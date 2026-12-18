@@ -50,7 +50,10 @@ from .file_transfer import stream_file
 from .lbe_maps import LBE_MAP_STAGING_MAX_AGE_SECONDS, LbeMapError, LbeMapStore
 from .push_jobs import parse_capabilities
 from .push_transfer_leases import TRANSFER_IDLE_SECONDS
+from .recording_control import RecordingRequests
 from .wifi_settings import normalize_revision, public_wifi_state
+
+recording_controls = RecordingRequests()
 
 logging.basicConfig(
     level=logging.INFO,
@@ -796,6 +799,7 @@ def build_device_list_msg() -> str:
             "version_name": d.get("version_name", ""),
             # Live-only: whether the connected client can currently accept Push.
             "push_state_status": d.get("push_state_status"),
+            "recording_control_supported": recording_controls.supported(d),
             "configuration_supported": d.get("status") == "online" and _supports_configuration(d),
             "configuration_state": d.get("configuration_state"),
             "wifi_state": d.get("wifi_state"),
@@ -833,6 +837,7 @@ def build_device_list_msg() -> str:
             "version_name": rec.get("version_name", ""),
             "identity_kind": rec.get("identity_kind", "legacy"),
             "push_state_status": None,
+            "recording_control_supported": False,
             "configuration_supported": False,
             "configuration_state": rec.get("configuration_state"),
             "wifi_state": rec.get("wifi_state"),
@@ -2588,9 +2593,11 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                             await follow_up()
                         if _owns_device(device_id, ws):
                             entry = devices[device_id]
+                            entry["capabilities"] = registration["capabilities"]
                             if entry.get("registration_ready") is True:
                                 _update_device_reports(device_id, _reported_device_state(data, entry))
                             _queue_configuration(device_id, entry)
+                            await broadcast_device_list()
                         continue
                     if kind == "provisional":
                         now = time.time()
@@ -2914,6 +2921,9 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                         "detail": detail,
                     })
 
+                elif msg_type == "RECORDING_RESULT":
+                    await recording_controls.consume(ws, device_id, data, devices)
+
                 elif msg_type in {
                     "LAUNCH_RESULT",
                     "REBOOT_RESULT",
@@ -3004,6 +3014,7 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
         # transfer slots, settle its pending state, or delete its registration —
         # that last one left a connected device stuck on "offline" until the next
         # BATTERY_UPDATE crashed the survivor (#70). See _owns_device.
+        await recording_controls.disconnected(ws)
         is_current = _owns_device(device_id, ws)
         if device_id and not is_current:
             log.info("Superseded device connection closed, ignoring: %s", device_id)
@@ -3107,7 +3118,10 @@ async def admin_ws_handler(request: web.Request) -> web.StreamResponse:
                     }))
                     continue
 
-                if msg_type == "LAUNCH_APP":
+                if msg_type == "RECORDING_CONTROL":
+                    await recording_controls.dispatch(ws, data, devices)
+
+                elif msg_type == "LAUNCH_APP":
                     await handle_launch_app(ws, data)
 
                 elif msg_type == "DELETE_APP":
@@ -4463,6 +4477,7 @@ def create_app() -> web.Application:
     app = web.Application(
         middlewares=[_guard_management_request],
         client_max_size=MAX_BUNDLE_SIZE + 10 * 1024 * 1024)
+    app.cleanup_ctx.append(recording_controls.lifecycle)
 
     app[_ADMIN_HOSTS] = _configured_admin_hosts()
     app[_LOGGED_REJECTED_HOSTS] = set()
