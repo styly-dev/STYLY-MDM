@@ -17,7 +17,7 @@ from styly_mdm.push_scheduler import PushScheduler
 from styly_mdm.push_runtime import PushRuntime
 from styly_mdm.push_transfer_leases import PushTransferLeases
 from styly_mdm.transfer_registry import TransferKey
-from push_test_helpers import operator_runtime
+from push_test_helpers import CAPS, operator_runtime, publish_manifest, seed_legacy_zip
 from server_test_helpers import reset_server_state
 
 
@@ -166,7 +166,8 @@ async def test_artifact_http_range_reconnect_replaces_busy_lease(artifact_runtim
     stopped = asyncio.Event()
     calls = 0
 
-    async def blocked_serve(request, _token):
+    async def blocked_serve(request, _token, *, manifest=False):
+        assert not manifest
         nonlocal calls
         if request.method == "HEAD":
             return web.Response(headers={"Content-Length": str(len(payload))})
@@ -234,7 +235,8 @@ async def test_offline_cancel_revokes_http_lease_before_next_request(operator_ru
         started = asyncio.Event()
         stopped = asyncio.Event()
 
-        async def blocked_stream(_request, _token):
+        async def blocked_stream(_request, _token, *, manifest=False):
+            assert not manifest
             started.set()
             try:
                 await asyncio.Future()
@@ -326,7 +328,8 @@ def test_artifact_gc_keeps_tombstone_for_deleted_identity(artifact_runtime):
 
 
 @pytest.mark.asyncio
-async def test_resumable_replay_keeps_immutable_assignment_revision(tmp_path):
+@pytest.mark.parametrize("legacy_zip", [False, True])
+async def test_resumable_replay_keeps_immutable_assignment_revision(tmp_path, legacy_zip):
     store = PushJobStore(tmp_path / "push_jobs.sqlite3")
     manager = PushJobManager(store)
     request = canonicalize_create_request(
@@ -339,24 +342,12 @@ async def test_resumable_replay_keeps_immutable_assignment_revision(tmp_path):
         }
     )
     try:
-        _, created = await store.create_job(
-            request, {"D1": (ProtocolMode.JOB_V1, {"push_job_id_v1", "push_resume_v1"})}, 1000
-        )
+        caps = {"push_job_id_v1", "push_resume_v1"} if legacy_zip else CAPS
+        _, created = await store.create_job(request, {"D1": (ProtocolMode.JOB_V1, caps)}, 1000)
         job_id = created["job_id"]
-        await store.start_upload(job_id)
-        await store.mark_packaging(job_id, 1, 1)
-        artifact_id = str(uuid.uuid4())
-        await store.publish_artifact(
-            job_id,
-            {
-                "artifact_id": artifact_id,
-                "storage_name": f"{artifact_id}.zip",
-                "display_filename": "x.zip",
-                "byte_size": 10,
-                "sha256": "a" * 64,
-                "entry_count": 1,
-            },
-        )
+        publish = seed_legacy_zip if legacy_zip else publish_manifest
+        ready = await publish(store, job_id, b"0123456789")
+        artifact_id = ready["artifact"]["artifact_id"]
         await store.enable_dispatch(job_id)
         assignment = await manager.claim_next(["D1"])
         assert assignment is not None
@@ -422,6 +413,9 @@ async def test_resumable_replay_keeps_immutable_assignment_revision(tmp_path):
             replayed, "D1", "http://server", lease_token="test-lease"
         )
         assert command["revision"] == immutable_revision
+        assert command["artifact_id"] == artifact_id
+        assert ("artifact_sha256" in command) == legacy_zip
+        assert ("manifest_url" in command) != legacy_zip
         assert replayed["revision"] != immutable_revision
         assert replayed["devices"]["D1"]["validated_offset"] == 3
         for invalid_revision in (None, 0, -1, True, "1"):
@@ -453,3 +447,37 @@ async def test_artifact_http_rejects_bytes_with_wrong_size(artifact_runtime):
             response = await asyncio.wait_for(client.get(url), timeout=2)
             # Never declare a Content-Length the truncated file cannot fill.
             assert response.status == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", [2**31, 2**32])
+async def test_manifest_data_range_crosses_large_byte_offsets(artifact_runtime, boundary):
+    runtime, _, _, _ = artifact_runtime
+    artifact_id = str(uuid.uuid4())
+    directory = runtime.artifacts.artifact_root / artifact_id
+    directory.mkdir()
+    trailer = b"ABCD"
+    with (directory / "data").open("wb") as data:
+        data.seek(boundary - 1)
+        data.write(trailer)
+    total = boundary - 1 + len(trailer)
+    # The handler reads the immutable manifest identity from the published row.
+    digest = "f" * 64
+    await runtime.store._call(lambda conn: conn.execute(
+        "INSERT INTO push_artifacts(artifact_id, storage_name, display_filename, byte_size, "
+        "sha256, entry_count, created_at, artifact_format) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (artifact_id, artifact_id, "data.bin", total, digest, 1, now_ms(), "push_manifest_v1"),
+    ))
+    key = TransferKey("push", "D1", "job", 1)
+    token = runtime.leases.issue(key, artifact_id).token
+    async with _artifact_server(runtime) as server, aiohttp.ClientSession() as client:
+        url = server.make_url(f"/artifacts/{artifact_id}?lease={token}")
+        for delta in (-1, 0, 1):
+            offset = boundary + delta
+            async with client.get(url, headers={
+                "Range": f"bytes={offset}-", "If-Match": f'"{digest}"',
+            }) as response:
+                assert response.status == 206
+                assert response.headers["ETag"] == f'"{digest}"'
+                assert response.headers["Content-Range"] == f"bytes {offset}-{total - 1}/{total}"
+                assert await response.read() == trailer[delta + 1:]

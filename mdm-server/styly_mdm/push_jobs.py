@@ -51,8 +51,11 @@ except ImportError:  # Python 3.10
 CAP_PUSH_JOB_ID_V1 = "push_job_id_v1"
 CAP_PUSH_PROGRESS_V1 = "push_progress_v1"
 CAP_PUSH_RESUME_V1 = "push_resume_v1"
-# Every Push job target must advertise both; there is no non-resumable fallback.
-PUSH_JOB_CAPABILITIES = frozenset({CAP_PUSH_JOB_ID_V1, CAP_PUSH_RESUME_V1})
+CAP_PUSH_MANIFEST_V1 = "push_manifest_v1"
+# Every newly created Push job uses the manifest stream and resumable job model.
+PUSH_JOB_CAPABILITIES = frozenset({
+    CAP_PUSH_JOB_ID_V1, CAP_PUSH_RESUME_V1, CAP_PUSH_MANIFEST_V1,
+})
 
 
 class PushMode(StrEnum):
@@ -269,8 +272,8 @@ def assignment_actions(
 
 JOB_TRANSITIONS: Mapping[JobState, frozenset[JobState]] = {
     JobState.CREATED: frozenset({JobState.UPLOADING, JobState.INTERRUPTED, JobState.FAILED}),
-    JobState.UPLOADING: frozenset({JobState.PACKAGING, JobState.INTERRUPTED, JobState.FAILED}),
-    JobState.PACKAGING: frozenset({JobState.READY, JobState.INTERRUPTED, JobState.FAILED}),
+    JobState.UPLOADING: frozenset({JobState.READY, JobState.INTERRUPTED, JobState.FAILED}),
+    JobState.PACKAGING: frozenset({JobState.INTERRUPTED, JobState.FAILED}),
     JobState.READY: frozenset({JobState.RUNNING, JobState.FAILED}),
     JobState.RUNNING: frozenset(
         {

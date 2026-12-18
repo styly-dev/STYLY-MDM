@@ -10,6 +10,19 @@ import uuid
 from pathlib import Path
 
 log = logging.getLogger("stylymdm.push.artifacts")
+MANIFEST_PROTOCOL_MAX_METADATA_BYTES = 16 * 1024 * 1024
+
+
+def read_verified_manifest(path: Path, expected_sha256: str) -> bytes | None:
+    """Read only a bounded manifest whose exact bytes match the stored identity."""
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(MANIFEST_PROTOCOL_MAX_METADATA_BYTES + 1)
+    except OSError:
+        return None
+    if len(data) > MANIFEST_PROTOCOL_MAX_METADATA_BYTES:
+        return None
+    return data if hashlib.sha256(data).hexdigest() == expected_sha256 else None
 
 
 def strong_etag(sha256: str) -> str:
@@ -19,6 +32,34 @@ def strong_etag(sha256: str) -> str:
     # validator.  Keep the quotes here (rather than at each HTTP call site) so
     # snapshots and commands cannot accidentally expose a weak/bare validator.
     return f'"{sha256}"'
+
+
+def _artifact_child(resolved_parent: Path, name: object) -> Path:
+    if not isinstance(name, str) or name in {"", ".", ".."} or Path(name).name != name:
+        raise ValueError("invalid artifact storage name")
+    return resolved_parent / name
+
+
+def _resolve_within_parent(path: Path) -> Path:
+    resolved = path.resolve()
+    if resolved.parent != path.parent:
+        raise ValueError("artifact path escapes its parent directory")
+    return resolved
+
+
+def resolve_artifact_child(resolved_parent: Path, name: object) -> Path:
+    path = _artifact_child(resolved_parent, name)
+    if path.is_symlink():
+        raise ValueError("artifact path is a symbolic link")
+    return _resolve_within_parent(path)
+
+
+def artifact_child_for_removal(resolved_parent: Path, name: object) -> Path:
+    """Keep the original name so cleanup unlinks a symlink without following it."""
+    path = _artifact_child(resolved_parent, name)
+    if not path.is_symlink():
+        _resolve_within_parent(path)
+    return path
 
 
 class ArtifactStore:
@@ -41,11 +82,6 @@ class ArtifactStore:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
-    def upload_dir(self, job_id: str) -> Path:
-        path = self.work_dir(job_id) / "upload"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-
     def cleanup_work(self, job_id: str) -> None:
         path = self.work_root / self._uuid_key(job_id)
         shutil.rmtree(path, ignore_errors=False)
@@ -60,66 +96,84 @@ class ArtifactStore:
             # never allowed to rewrite that canonical outcome.
             log.exception("Could not clean owned Push/Sync work directory for %s", job_id)
 
-    def publish(
+    def publish_manifest_stream(
         self,
         job_id: str,
         part_path: Path,
+        manifest: bytes,
         display_filename: str,
         entry_count: int,
+        expected_bytes: int,
     ) -> dict[str, object]:
+        """Publish a blob and its manifest as one immutable directory."""
         self._uuid_key(job_id)
         if not part_path.is_file():
             raise FileNotFoundError(part_path)
         artifact_id = str(uuid.uuid4())
-        storage_name = f"{artifact_id}.zip"
+        storage_name = artifact_id
         destination = self.artifact_root / storage_name
-        if destination.exists():
-            raise FileExistsError(destination)
-
-        byte_size, sha256 = self._identity(part_path)
-        # Flush the exact bytes before making the immutable name visible.
-        with part_path.open("r+b") as handle:
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(part_path, destination)
-        self._fsync_dir(self.artifact_root)
-        return {
-            "artifact_id": artifact_id,
-            "storage_name": storage_name,
-            "display_filename": display_filename,
-            "byte_size": byte_size,
-            "sha256": sha256,
-            "entry_count": entry_count,
-            "path": destination,
-        }
+        pending = self.artifact_root / f".{artifact_id}.pending"
+        pending.mkdir()
+        try:
+            blob_path = pending / "data"
+            os.replace(part_path, blob_path)
+            with blob_path.open("r+b") as handle:
+                os.fsync(handle.fileno())
+            manifest_path = pending / "manifest.json"
+            with manifest_path.open("xb") as handle:
+                handle.write(manifest)
+                handle.flush()
+                os.fsync(handle.fileno())
+            byte_size = blob_path.stat().st_size
+            if byte_size != expected_bytes:
+                raise ValueError("data length differs from the uploaded total")
+            manifest_sha256 = hashlib.sha256(manifest).hexdigest()
+            if destination.exists():
+                raise FileExistsError(destination)
+            self._fsync_dir(pending)
+            os.replace(pending, destination)
+            self._fsync_dir(self.artifact_root)
+            return {
+                "artifact_id": artifact_id,
+                "storage_name": storage_name,
+                "display_filename": display_filename,
+                "byte_size": byte_size,
+                "sha256": manifest_sha256,
+                "entry_count": entry_count,
+                "path": destination,
+                "artifact_format": "push_manifest_v1",
+            }
+        except BaseException:
+            shutil.rmtree(pending, ignore_errors=True)
+            raise
 
     def path_for_record(self, record: dict[str, object]) -> Path:
-        storage_name = record.get("storage_name")
-        if not isinstance(storage_name, str) or Path(storage_name).name != storage_name:
-            raise ValueError("invalid artifact storage name")
-        path = self.artifact_root / storage_name
-        resolved = path.resolve()
-        if resolved.parent != self.artifact_root.resolve():
-            raise ValueError("artifact path escapes the artifact root")
-        return resolved
+        artifact_format = record.get("artifact_format", "zip")
+        if artifact_format not in {"zip", "push_manifest_v1"}:
+            raise ValueError("unsupported artifact format")
+        path = resolve_artifact_child(self.artifact_root.resolve(), record.get("storage_name"))
+        if artifact_format == "push_manifest_v1":
+            return resolve_artifact_child(path, "data")
+        return path
 
-    def remove_orphan(self, storage_name: str) -> None:
-        if Path(storage_name).name != storage_name:
-            raise ValueError("invalid artifact storage name")
-        path = self.artifact_root / storage_name
-        if path.parent.resolve() != self.artifact_root.resolve():
-            raise ValueError("artifact path escapes the artifact root")
-        path.unlink(missing_ok=True)
+    def manifest_path_for_record(self, record: dict[str, object]) -> Path:
+        if record.get("artifact_format") != "push_manifest_v1":
+            raise ValueError("artifact does not use the manifest stream")
+        directory = resolve_artifact_child(self.artifact_root.resolve(), record.get("storage_name"))
+        return resolve_artifact_child(directory, "manifest.json")
 
     @staticmethod
-    def _identity(path: Path) -> tuple[int, str]:
-        digest = hashlib.sha256()
-        size = 0
-        with path.open("rb") as handle:
-            for block in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(block)
-                size += len(block)
-        return size, digest.hexdigest()
+    def remove_artifact(root: Path, storage_name: str) -> bool:
+        """Remove an orphan or expired artifact. Report only actual removals."""
+        path = artifact_child_for_removal(root.resolve(), storage_name)
+        try:
+            if not path.is_symlink() and path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        except FileNotFoundError:
+            return False
+        return True
 
     @staticmethod
     def _fsync_dir(path: Path) -> None:

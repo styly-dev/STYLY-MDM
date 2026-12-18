@@ -1,5 +1,6 @@
 """Schema upgrade backup, retry-job linkage, artifact GC, and action flags."""
 
+import json
 import sqlite3
 import threading
 import uuid
@@ -7,30 +8,28 @@ from pathlib import Path
 
 import pytest
 
+from styly_mdm import server
+from styly_mdm.push_artifacts import ArtifactStore
 from styly_mdm.push_job_manager import PushJobManager
 from styly_mdm.push_job_store import PushJobStore, StoreConflict
 from styly_mdm.push_jobs import ProtocolMode, assignment_actions, canonicalize_create_request
+from styly_mdm.push_runtime import PushRuntime
+from push_test_helpers import CAPS, publish_manifest, seed_legacy_zip
 
 
-async def _ready_job(manager: PushJobManager, root: Path, states: dict[str, str]) -> dict:
+async def _ready_job(manager: PushJobManager, root: Path, states: dict[str, str], *, legacy_zip=False) -> dict:
     request = canonicalize_create_request({
         'client_request_id': str(uuid.uuid4()), 'target_devices': list(states),
         'mode': 'push', 'dest_path': '/sdcard/STYLY/content',
         'source': {'display_name': 'content', 'declared_file_count': 1, 'declared_total_bytes': 4},
     })
-    capabilities = ['push_job_id_v1', 'push_resume_v1']
+    capabilities = ['push_job_id_v1', 'push_resume_v1'] if legacy_zip else sorted(CAPS)
     _, job = await manager.store.create_job(
         request, {device: (ProtocolMode.JOB_V1, capabilities) for device in states}, 600_000,
     )
     job_id = job['job_id']
-    await manager.store.start_upload(job_id)
-    await manager.store.mark_packaging(job_id, 1, 4)
-    artifact_id = str(uuid.uuid4())
-    (root / (artifact_id + '.zip')).write_bytes(b'data')
-    await manager.store.publish_artifact(job_id, {
-        'artifact_id': artifact_id, 'storage_name': artifact_id + '.zip',
-        'display_filename': 'content.zip', 'byte_size': 4, 'sha256': 'a' * 64, 'entry_count': 1,
-    })
+    publish = seed_legacy_zip if legacy_zip else publish_manifest
+    await publish(manager.store, job_id, b'data', root=root)
 
     def settle(conn):
         conn.execute(
@@ -42,7 +41,7 @@ async def _ready_job(manager: PushJobManager, root: Path, states: dict[str, str]
                 "UPDATE push_job_devices SET state=?, failure_code=?, dispatch_revision=1, "
                 "dispatch_capability_snapshot_json=? WHERE job_id=? AND device_id=?",
                 (state, None if state == 'succeeded' else 'download_failed',
-                 '["push_job_id_v1","push_resume_v1"]', job_id, device),
+                 json.dumps(capabilities), job_id, device),
             )
     await manager.store._call(settle)
     return await manager.get_snapshot(job_id)
@@ -54,7 +53,58 @@ def _downgrade_to_schema_one(path: Path) -> None:
         conn.execute('ALTER TABLE push_jobs DROP COLUMN retry_of_job_id')
         conn.execute('ALTER TABLE push_job_devices DROP COLUMN dispatch_revision')
         conn.execute('ALTER TABLE push_job_devices DROP COLUMN cancel_requested_at')
+        conn.execute('ALTER TABLE push_artifacts DROP COLUMN artifact_format')
         conn.execute("UPDATE server_metadata SET value='1' WHERE key='schema_version'")
+
+
+def _downgrade_to_schema_three(path: Path) -> None:
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE push_artifacts DROP COLUMN artifact_format")
+        conn.execute("UPDATE server_metadata SET value='3' WHERE key='schema_version'")
+
+
+@pytest.mark.parametrize('setting,value', [
+    ('MDM_PUSH_MANIFEST_MAX_BYTES', '0'),
+    ('MDM_PUSH_MANIFEST_MAX_ENTRIES', '100001'),
+])
+def test_invalid_manifest_limit_leaves_schema_three_untouched(tmp_path, monkeypatch, setting, value):
+    path = tmp_path / 'push_jobs.sqlite3'
+    PushJobStore(path).close()
+    _downgrade_to_schema_three(path)
+    monkeypatch.setenv(setting, value)
+
+    with pytest.raises(ValueError, match=setting):
+        PushRuntime(server, tmp_path)
+
+    with sqlite3.connect(path) as conn:
+        assert conn.execute(
+            "SELECT value FROM server_metadata WHERE key='schema_version'"
+        ).fetchone()[0] == '3'
+        assert 'artifact_format' not in {row[1] for row in conn.execute('PRAGMA table_info(push_artifacts)')}
+    assert not (tmp_path / 'push_jobs.sqlite3.v3.bak').exists()
+
+
+@pytest.mark.asyncio
+async def test_schema_three_zip_artifact_survives_manifest_upgrade(tmp_path):
+    path = tmp_path / 'push_jobs.sqlite3'
+    store = PushJobStore(path)
+    job = await _ready_job(PushJobManager(store), tmp_path, {'D1': 'failed'}, legacy_zip=True)
+    store.close()
+    _downgrade_to_schema_three(path)
+
+    upgraded = PushJobStore(path)
+    try:
+        snapshot = await upgraded.get_snapshot(job['job_id'])
+        assert snapshot['artifact']['artifact_format'] == 'zip'
+        assert snapshot['artifact']['artifact_id'] == job['artifact']['artifact_id']
+        assert upgraded.backup_path(3).is_file()
+        created, retry = await PushJobManager(upgraded).retry_failed(
+            job['job_id'], str(uuid.uuid4()), artifact_root=tmp_path,
+            target_devices={'D1'}, online_devices={'D1'},
+        )
+        assert created and retry['artifact'] == snapshot['artifact']
+    finally:
+        upgraded.close()
 
 
 @pytest.mark.asyncio
@@ -62,13 +112,16 @@ async def test_schema_one_upgrade_writes_restorable_backup_first(tmp_path):
     path = tmp_path / 'push_jobs.sqlite3'
     store = PushJobStore(path)
     manager = PushJobManager(store)
-    job = await _ready_job(manager, tmp_path, {'D1': 'failed'})
+    job = await _ready_job(manager, tmp_path, {'D1': 'failed'}, legacy_zip=True)
     store.close()
     _downgrade_to_schema_one(path)
 
     upgraded = PushJobStore(path)
     try:
-        assert (await upgraded.get_snapshot(job['job_id']))['devices'].keys() == {'D1'}
+        snapshot = await upgraded.get_snapshot(job['job_id'])
+        assert snapshot['devices'].keys() == {'D1'}
+        assert snapshot['artifact']['artifact_format'] == 'zip'
+        assert snapshot['artifact']['artifact_id'] == job['artifact']['artifact_id']
     finally:
         upgraded.close()
 
@@ -81,13 +134,17 @@ async def test_schema_one_upgrade_writes_restorable_backup_first(tmp_path):
         ).fetchone()[0] == '1'
         columns = {row[1] for row in conn.execute('PRAGMA table_info(push_job_devices)')}
         assert 'cancel_requested_at' not in columns
+        assert 'artifact_format' not in {row[1] for row in conn.execute('PRAGMA table_info(push_artifacts)')}
+        assert conn.execute('SELECT artifact_id FROM push_artifacts').fetchall() == [
+            (job['artifact']['artifact_id'],)
+        ]
         assert conn.execute(
             'SELECT job_id FROM push_jobs'
         ).fetchall() == [(job['job_id'],)]
     with sqlite3.connect(path) as conn:
         assert conn.execute(
             "SELECT value FROM server_metadata WHERE key='schema_version'"
-        ).fetchone()[0] == '3'
+        ).fetchone()[0] == str(PushJobStore.SCHEMA_VERSION)
 
 
 def test_new_or_current_database_writes_no_backup(tmp_path):
@@ -163,7 +220,7 @@ async def test_gc_tombstones_in_db_then_unlinks_outside_the_db_worker(tmp_path, 
     store = PushJobStore(tmp_path / 'jobs.sqlite3')
     manager = PushJobManager(store)
     try:
-        job = await _ready_job(manager, tmp_path, {'D1': 'succeeded'})
+        job = await _ready_job(manager, tmp_path, {'D1': 'succeeded'}, legacy_zip=True)
         artifact_id = job['artifact']['artifact_id']
         unlink_threads = []
         original_unlink = Path.unlink
@@ -183,6 +240,47 @@ async def test_gc_tombstones_in_db_then_unlinks_outside_the_db_worker(tmp_path, 
 
 
 @pytest.mark.asyncio
+async def test_startup_and_gc_unlink_only_owned_artifact_links(tmp_path):
+    store = PushJobStore(tmp_path / 'jobs.sqlite3')
+    manager = PushJobManager(store)
+    root = tmp_path / 'artifacts'
+    outside = tmp_path / 'outside'
+    try:
+        job = await _ready_job(manager, root, {'D1': 'succeeded'})
+        artifact_id = job['artifact']['artifact_id']
+        expired = root / artifact_id
+        expired.rename(outside)
+        try:
+            expired.symlink_to(outside, target_is_directory=True)
+        except OSError as error:
+            if getattr(error, 'winerror', None) == 1314:
+                pytest.skip('Windows symlink privilege unavailable')
+            raise
+
+        orphan = root / str(uuid.uuid4())
+        orphan.symlink_to(outside, target_is_directory=True)
+        old_zip = root / f'{uuid.uuid4()}.zip'
+        old_zip.symlink_to(outside / 'data')
+        dangling = root / f'.{uuid.uuid4()}.pending'
+        dangling.symlink_to(tmp_path / 'missing', target_is_directory=True)
+        (root / 'unknown-link').symlink_to(outside, target_is_directory=True)
+        (root / f'{uuid.uuid4()}.zip').mkdir()
+
+        names = manager.orphan_artifacts_sync(root)
+        assert names == sorted([orphan.name, old_zip.name, dangling.name])
+        for name in names:
+            assert ArtifactStore.remove_artifact(root, name)
+            assert not (root / name).is_symlink()
+        assert (root / 'unknown-link').is_symlink()
+        assert store.gc_artifacts_sync(root, retry_window_ms=0, timestamp=10) == [artifact_id]
+        assert not expired.is_symlink()
+        assert (outside / 'data').read_bytes() == b'data'
+        assert (await store.artifact_record(artifact_id))['retention_state'] == 'deleted'
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
 async def test_gc_retries_tombstoned_file_after_reopen_and_reports_removal_once(
     tmp_path, monkeypatch
 ):
@@ -190,7 +288,7 @@ async def test_gc_retries_tombstoned_file_after_reopen_and_reports_removal_once(
     manager = PushJobManager(store)
     reopened = None
     try:
-        job = await _ready_job(manager, tmp_path, {'D1': 'succeeded'})
+        job = await _ready_job(manager, tmp_path, {'D1': 'succeeded'}, legacy_zip=True)
         artifact_id = job['artifact']['artifact_id']
         artifact_path = tmp_path / f'{artifact_id}.zip'
         original_unlink = Path.unlink

@@ -21,8 +21,9 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, TypeVar
 
-from .push_artifacts import strong_etag
+from .push_artifacts import ArtifactStore, artifact_child_for_removal, strong_etag
 from .push_jobs import (
+    CAP_PUSH_MANIFEST_V1,
     DeviceState,
     JobState,
     ProtocolMode,
@@ -182,11 +183,9 @@ class _DbWorker:
 
 
 class PushJobStore:
-    # Version 3 (Issue #94) adds the immutable per-device dispatch revision,
-    # durable cancellation intent, and the retry-job link. Version 2 was never
-    # released. Version 1 databases are upgraded in place without rewriting rows,
-    # after a backup copy is written next to the database.
-    SCHEMA_VERSION = 3
+    # Version 4 records whether an immutable artifact is a legacy ZIP or the
+    # manifest and single-blob format. Older artifact rows remain ZIPs.
+    SCHEMA_VERSION = 4
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -283,6 +282,7 @@ class PushJobStore:
                 byte_size INTEGER NOT NULL,
                 sha256 TEXT NOT NULL,
                 entry_count INTEGER NOT NULL,
+                artifact_format TEXT NOT NULL DEFAULT 'zip',
                 created_at INTEGER NOT NULL,
                 retention_state TEXT NOT NULL DEFAULT 'retained'
             )
@@ -393,6 +393,7 @@ class PushJobStore:
                 ("push_jobs", ("retry_of_job_id", "TEXT")),
                 ("push_job_devices", ("dispatch_revision", "INTEGER")),
                 ("push_job_devices", ("cancel_requested_at", "INTEGER")),
+                ("push_artifacts", ("artifact_format", "TEXT NOT NULL DEFAULT 'zip'")),
             ):
                 existing = {
                     row["name"]
@@ -649,6 +650,7 @@ class PushJobStore:
         job = conn.execute(
             """
             SELECT j.*, a.storage_name, a.display_filename, a.byte_size, a.sha256,
+                   a.artifact_format,
                    a.entry_count, a.created_at AS artifact_created_at,
                    a.retention_state AS artifact_retention_state
             FROM push_jobs j
@@ -779,6 +781,7 @@ class PushJobStore:
                 "byte_size": job["byte_size"],
                 "sha256": job["sha256"],
                 "etag": strong_etag(job["sha256"]),
+                "artifact_format": job["artifact_format"] or "zip",
                 "entry_count": job["entry_count"],
                 "created_at": job["artifact_created_at"],
             }
@@ -940,36 +943,27 @@ class PushJobStore:
 
         return await self._call(op)
 
-    async def mark_packaging(
-        self, job_id: str, actual_file_count: int, actual_total_bytes: int
-    ) -> dict[str, Any]:
-        return await self._simple_job_transition(
-            job_id,
-            JobState.UPLOADING,
-            JobState.PACKAGING,
-            extra={
-                "actual_file_count": actual_file_count,
-                "actual_total_bytes": actual_total_bytes,
-                "packaging_started_at": now_ms(),
-            },
-        )
-
     async def publish_artifact(self, job_id: str, artifact: Mapping[str, Any]) -> dict[str, Any]:
+        if artifact.get("artifact_format") != CAP_PUSH_MANIFEST_V1:
+            raise ValueError("unsupported Push artifact format")
+
         def op(conn: sqlite3.Connection) -> dict[str, Any]:
             self._begin(conn)
             try:
                 row = conn.execute("SELECT state FROM push_jobs WHERE job_id=?", (job_id,)).fetchone()
                 if row is None:
                     raise StoreNotFound(job_id)
-                if row["state"] != JobState.PACKAGING.value:
-                    raise StoreConflict(f"job is {row['state']}, not packaging")
+                current = JobState(row["state"])
+                if current is not JobState.UPLOADING:
+                    raise StoreConflict(f"job is {current.value}, not uploading")
+                validate_job_transition(current, JobState.READY)
                 timestamp = now_ms()
                 conn.execute(
                     """
                     INSERT INTO push_artifacts(
                         artifact_id, storage_name, display_filename, byte_size,
-                        sha256, entry_count, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        sha256, entry_count, artifact_format, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         artifact["artifact_id"],
@@ -978,15 +972,18 @@ class PushJobStore:
                         artifact["byte_size"],
                         artifact["sha256"],
                         artifact["entry_count"],
+                        CAP_PUSH_MANIFEST_V1,
                         timestamp,
                     ),
                 )
                 conn.execute(
                     """
                     UPDATE push_jobs SET state='ready', artifact_id=?, ready_at=?,
+                        actual_file_count=?, actual_total_bytes=?,
                         revision=revision+1, updated_at=? WHERE job_id=?
                     """,
-                    (artifact["artifact_id"], timestamp, timestamp, job_id),
+                    (artifact["artifact_id"], timestamp, artifact["entry_count"],
+                     artifact["byte_size"], timestamp, job_id),
                 )
                 snapshot = self._snapshot(conn, job_id)
                 self._commit(conn)
@@ -1432,14 +1429,14 @@ class PushJobStore:
         observed = now_ms() if timestamp is None else timestamp
         root = artifact_root.resolve()
 
-        def op(conn: sqlite3.Connection) -> list[tuple[str, Path]]:
+        def op(conn: sqlite3.Connection) -> list[tuple[str, str]]:
             self._begin(conn)
             try:
                 # A prior run may have committed the tombstone and then failed or
                 # exited before removing the bytes. Keep these rows permanently
                 # unavailable, but retry their physical cleanup on every GC pass.
                 tombstoned = [
-                    (row["artifact_id"], root / row["storage_name"])
+                    (row["artifact_id"], row["storage_name"])
                     for row in conn.execute(
                         "SELECT artifact_id, storage_name FROM push_artifacts "
                         "WHERE retention_state='deleted'"
@@ -1476,8 +1473,10 @@ class PushJobStore:
                     (retry_window_ms, observed),
                 ).fetchall()
                 for row in rows:
-                    path = root / row["storage_name"]
-                    if path.resolve().parent != root:
+                    storage_name = row["storage_name"]
+                    try:
+                        artifact_child_for_removal(root, storage_name)
+                    except ValueError:
                         continue
                     retryable_jobs = []
                     for job in conn.execute(
@@ -1493,7 +1492,7 @@ class PushJobStore:
                     for job_id in retryable_jobs:
                         self._increment_revision(conn, job_id, observed)
                         self._pending_retry_jobs.add(job_id)
-                    tombstoned.append((row["artifact_id"], path))
+                    tombstoned.append((row["artifact_id"], storage_name))
                 self._commit(conn)
                 return tombstoned
             except BaseException:
@@ -1501,56 +1500,12 @@ class PushJobStore:
                 raise
 
         removed: list[str] = []
-        for artifact_id, path in self._call_sync(op):
-            if path.parent != root:
-                continue
+        for artifact_id, storage_name in self._call_sync(op):
             try:
-                path.unlink()
-            except FileNotFoundError:
-                continue
-            except OSError:
+                if ArtifactStore.remove_artifact(root, storage_name):
+                    removed.append(artifact_id)
+            except (OSError, ValueError):
                 logger.warning(
-                    "Could not remove expired Push artifact bytes %s", path, exc_info=True
+                    "Could not remove expired Push artifact bytes %s", storage_name, exc_info=True
                 )
-                continue
-            removed.append(artifact_id)
         return removed
-
-    async def _simple_job_transition(
-        self,
-        job_id: str,
-        expected: JobState,
-        target: JobState,
-        *,
-        extra: Mapping[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        extra = dict(extra or {})
-
-        def op(conn: sqlite3.Connection) -> dict[str, Any]:
-            self._begin(conn)
-            try:
-                row = conn.execute("SELECT state FROM push_jobs WHERE job_id=?", (job_id,)).fetchone()
-                if row is None:
-                    raise StoreNotFound(job_id)
-                current = JobState(row["state"])
-                if current is not expected:
-                    raise StoreConflict(f"job is {current.value}, expected {expected.value}")
-                validate_job_transition(current, target)
-                timestamp = now_ms()
-                assignments = ["state=?", "revision=revision+1", "updated_at=?"]
-                values: list[Any] = [target.value, timestamp]
-                for key, value in extra.items():
-                    assignments.append(f"{key}=?")
-                    values.append(value)
-                values.append(job_id)
-                conn.execute(
-                    f"UPDATE push_jobs SET {', '.join(assignments)} WHERE job_id=?", values
-                )
-                snapshot = self._snapshot(conn, job_id)
-                self._commit(conn)
-                return snapshot
-            except BaseException:
-                self._rollback(conn)
-                raise
-
-        return await self._call(op)

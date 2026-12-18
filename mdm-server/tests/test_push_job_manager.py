@@ -5,6 +5,7 @@ import pytest
 from styly_mdm.push_job_manager import PushJobManager
 from styly_mdm.push_job_store import PushJobStore, StoreConflict, now_ms
 from styly_mdm.push_jobs import DeviceState, JobState, ProtocolMode, canonicalize_create_request
+from push_test_helpers import publish_manifest
 
 
 def request(device='D1'):
@@ -28,16 +29,7 @@ async def ready(store, req, label):
         600_000,
     )
     job_id = snapshot['job_id']
-    await store.start_upload(job_id)
-    await store.mark_packaging(job_id, 1, 1)
-    return await store.publish_artifact(job_id, {
-        'artifact_id': str(uuid.uuid4()),
-        'storage_name': f'{label}-{uuid.uuid4()}.zip',
-        'display_filename': f'{label}.zip',
-        'byte_size': 1,
-        'sha256': 'a' * 64,
-        'entry_count': 1,
-    })
+    return await publish_manifest(store, job_id, filename=f"{label}.bin")
 
 
 @pytest.fixture

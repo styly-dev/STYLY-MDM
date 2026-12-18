@@ -7,7 +7,7 @@ import pytest
 from styly_mdm.push_job_store import now_ms
 from styly_mdm.push_jobs import DeviceState, ProtocolMode, canonicalize_create_request
 from push_test_helpers import (
-    CAPS, admin_action, completed, downloading_job, manager, operator_runtime, timed_out_job,
+    CAPS, admin_action, completed, downloading_job, manager, operator_runtime, publish_manifest, timed_out_job,
 )
 
 
@@ -174,13 +174,7 @@ async def two_device_job(manager, *, interrupted=False, downloading=False):
         device: (ProtocolMode.JOB_V1, CAPS) for device in ["D1", "D2"]
     }, 60_000)
     job_id = created["job_id"]
-    await manager.store.start_upload(job_id)
-    await manager.store.mark_packaging(job_id, 1, 1)
-    await manager.store.publish_artifact(job_id, {
-        "artifact_id": str(uuid.uuid4()), "storage_name": "operators.zip",
-        "display_filename": "operators.zip", "byte_size": 1,
-        "sha256": "a" * 64, "entry_count": 1,
-    })
+    await publish_manifest(manager.store, job_id)
     if interrupted or downloading:
         await manager.store.enable_dispatch(job_id)
         for device_id in ["D1", "D2"]:
@@ -473,7 +467,8 @@ async def test_cancel_all_unsent_restart_targets_finishes_job_and_releases_artif
     )
     runtime, session, admin = operator_runtime(manager, tmp_path)
     runtime.sessions.clear()
-    (tmp_path / "operators.zip").write_bytes(b"a")
+    artifact = tmp_path / original["artifact"]["artifact_id"]
+    assert (artifact / "data").is_file()
 
     await admin_action(runtime, admin, "CANCEL_PUSH_JOB", job_id)
     finished = await manager.get_snapshot(job_id)
@@ -483,7 +478,7 @@ async def test_cancel_all_unsent_restart_targets_finishes_job_and_releases_artif
     assert manager.gc_artifacts_sync(tmp_path, retry_window_ms=0, timestamp=now_ms() + 1) == [
         original["artifact"]["artifact_id"]
     ]
-    assert not (tmp_path / "operators.zip").exists()
+    assert not artifact.exists()
 
 
 @pytest.mark.asyncio

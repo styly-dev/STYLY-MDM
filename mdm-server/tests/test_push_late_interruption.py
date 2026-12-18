@@ -11,7 +11,7 @@ from styly_mdm import push_runtime
 from styly_mdm.push_job_store import PushJobStore, StoreConflict, StoreNotFound, now_ms
 from styly_mdm.push_jobs import DeviceState, ProgressEvent, ProtocolMode, canonicalize_create_request
 from styly_mdm.transfer_registry import TransferKey
-from push_test_helpers import CAPS, manager, session_runtime_for, Ws
+from push_test_helpers import CAPS, manager, publish_manifest, session_runtime_for, Ws
 
 
 async def ready(manager, root, devices=("D1",), destination="/sdcard/STYLY/content"):
@@ -23,17 +23,7 @@ async def ready(manager, root, devices=("D1",), destination="/sdcard/STYLY/conte
     _, job = await manager.store.create_job(
         request, {device: (ProtocolMode.JOB_V1, CAPS) for device in devices}, 60_000,
     )
-    job_id = job["job_id"]
-    await manager.store.start_upload(job_id)
-    await manager.store.mark_packaging(job_id, 1, 4)
-    artifact_id = str(uuid.uuid4())
-    root.mkdir(exist_ok=True)
-    (root / f"{artifact_id}.zip").write_bytes(b"data")
-    return await manager.store.publish_artifact(job_id, {
-        "artifact_id": artifact_id, "storage_name": f"{artifact_id}.zip",
-        "display_filename": "content.zip", "byte_size": 4,
-        "sha256": "a" * 64, "entry_count": 1,
-    })
+    return await publish_manifest(manager.store, job["job_id"], b"data", root=root)
 
 
 async def interrupted(manager, root, devices=("D1",), *, timeout=True):
@@ -210,7 +200,7 @@ async def test_late_recovery_requires_the_exact_job_v1_fence(manager, tmp_path, 
 async def test_late_recovery_requires_retained_canonical_complete_bytes(manager, tmp_path, condition):
     root = tmp_path / "artifacts"
     job, report = await interrupted(manager, root)
-    path = root / f"{report['artifact_id']}.zip"
+    path = root / report['artifact_id'] / "data"
     if condition == "missing":
         path.unlink()
     elif condition == "truncated":
@@ -223,9 +213,8 @@ async def test_late_recovery_requires_retained_canonical_complete_bytes(manager,
         await manager.store._call(lambda conn: conn.execute("UPDATE push_artifacts SET retention_state='deleted'"))
         assert path.is_file()
     elif condition == "escape":
-        outside = tmp_path / "outside.zip"
-        outside.write_bytes(b"data")
-        await manager.store._call(lambda conn: conn.execute("UPDATE push_artifacts SET storage_name='../outside.zip'"))
+        path.parent.rename(tmp_path / "outside")
+        await manager.store._call(lambda conn: conn.execute("UPDATE push_artifacts SET storage_name='../outside'"))
     before = await manager.get_snapshot(job["job_id"])
     assert (await recover(manager, None if condition == "no_root" else root, report))[0] == "rejected"
     assert await manager.get_snapshot(job["job_id"]) == before
