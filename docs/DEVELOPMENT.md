@@ -2432,8 +2432,11 @@ SHA-256 of the installed base APK against the dispatched upload. This adds a loc
 read of the installed file after the transfer slot is released. Missing hashes,
 shared UIDs or a package change prevent verified completion. Android's package
 metadata supplies the requests and protection flags. Runtime and development
-permissions use PackageManager readback. Special access uses named AppOps and
-mode readback. Normal and signature-only permissions without an applicable grant
+permissions require both the stored `REQUESTED_PERMISSION_GRANTED` flag and a
+successful PackageManager permission check. Special access uses named AppOps.
+When an explicit UID mode exists it takes precedence over the package mode.
+Repair an existing UID override only for an unshared UID. Otherwise use the
+package scope and read the effective mode again. Normal and signature-only permissions without an applicable grant
 path are counted separately. Unknown eligibility is reported as incomplete.
 Checks cover grant state, not every OS policy or hardware prerequisite for using a feature.
 
@@ -2451,3 +2454,24 @@ in `permission_detail`. A missing status from an older client or no follow-up
 within three minutes is unverified. A late report updates only a matching
 device and permission ID. The Activity Log records results even after a newer job.
 A partial failure preserves successful grants. There is no rollback.
+
+### Quick Install device regression checks
+
+On a PICO 4 Ultra Enterprise running PUI 5.15.7 (API 34), use a disposable APK
+with a unique package and UID. Check both the console events and the target
+app's own permission state. For each update, keep the same signing key.
+
+1. Install with grants off, then repeat with grants on. Check camera, DUMP,
+   all-files access, overlays and write settings. Read special access from the
+   target app as well as AppOps.
+2. Add microphone and foreground/background location. Verify the update
+   grants all four additions. Add notifications and WRITE_SECURE_SETTINGS
+   with grants off, then enable grants on the next update. Check the stored
+   runtime grant in `dumpsys package`. On this firmware a notification
+   permission check alone returned success even with the grant unset.
+3. For all-files access, set an explicit UID denial on the disposable app
+   while its package mode allows access. Confirm the app reports false.
+   Reinstall with grants on and confirm the UID mode and the app both allow it.
+4. Include an unknown permission, or direct a test build at a closed loopback
+   port. Confirm installation succeeds and the matching permission result is
+   incomplete. Restore the normal build and redistribute to verify recovery.

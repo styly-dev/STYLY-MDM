@@ -32,7 +32,7 @@ internal object GrantAdb {
     private val permission = "[A-Za-z0-9_.]+"
     private val appOp = "[A-Za-z0-9_:]+"
     private val grantCommand = Regex("pm grant --user 0 $packageName $permission")
-    private val appOpCommand = Regex("appops (?:get --user 0 $packageName $appOp|set --user 0 $packageName $appOp allow)")
+    private val appOpCommand = Regex("appops (?:get --user 0 $packageName $appOp|set --user 0 (?:--uid )?$packageName $appOp allow)")
 
     internal fun supportsCommand(command: String): Boolean =
         grantCommand.matches(command) || appOpCommand.matches(command)

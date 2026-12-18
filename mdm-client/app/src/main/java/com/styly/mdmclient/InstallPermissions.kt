@@ -1,6 +1,7 @@
 package com.styly.mdmclient
 
 import android.app.AppOpsManager
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.PermissionInfo
 import android.os.Build
@@ -61,7 +62,15 @@ internal object InstallPermissions {
             }
         }
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
-        val result = apply(target, requests, { pm.checkPermission(it, target) == PackageManager.PERMISSION_GRANTED }) {
+        // On PUI 5.15.7 checkPermission can report POST_NOTIFICATIONS as
+        // allowed even while the package's runtime grant is still unset.
+        fun granted(name: String): Boolean {
+            val current = pm.getPackageInfo(target, PackageManager.GET_PERMISSIONS)
+            val index = current.requestedPermissions?.indexOf(name) ?: -1
+            val flags = current.requestedPermissionsFlags?.getOrNull(index) ?: return false
+            return grantConfirmed(flags, pm.checkPermission(name, target))
+        }
+        val result = apply(target, requests, ::granted) {
             ensureCurrent()
             val left = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
             if (left <= 0) throw IOException("Permission verification timed out")
@@ -122,16 +131,20 @@ internal object InstallPermissions {
                     GrantKind.UNSUPPORTED -> { excluded++; continue }
                     GrantKind.UNKNOWN -> { problems.add("$label: eligibility unknown"); continue }
                     GrantKind.PM -> {
-                        if (!granted(name)) shell("pm grant --user 0 $target $name")
-                        check(granted(name)) { "Grant not confirmed" }
+                        if (!granted(name)) {
+                            shell("pm grant --user 0 $target $name")
+                            check(granted(name)) { "Grant not confirmed" }
+                        }
                     }
                     GrantKind.APP_OP -> {
                         require(op != null && operation.matches(op)) { "Invalid app operation" }
                         val args = "--user 0 $target $op"
-                        fun allowed() = appOpAllowed(shell("appops get $args"), op)
-                        if (!allowed()) {
-                            shell("appops set $args allow")
-                            check(allowed()) { "Access not confirmed" }
+                        val before = shell("appops get $args")
+                        if (!appOpAllowed(before, op)) {
+                            // Shared UIDs are excluded before planning any grants.
+                            val scope = if (uidMode(before, op) != null) "--uid " else ""
+                            shell("appops set --user 0 $scope$target $op allow")
+                            check(appOpAllowed(shell("appops get $args"), op)) { "Access not confirmed" }
                         }
                     }
                 }
@@ -146,10 +159,18 @@ internal object InstallPermissions {
         else PermissionResult.incomplete("$summary. " + problems.joinToString("; "))
     }
 
+    fun grantConfirmed(flags: Int, checkResult: Int): Boolean =
+        flags and PackageInfo.REQUESTED_PERMISSION_GRANTED != 0 &&
+            checkResult == PackageManager.PERMISSION_GRANTED
+
+    private fun uidMode(output: String, op: String): String? =
+        output.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("Uid mode: $op:") }
+            ?.removePrefix("Uid mode: ")
+
     fun appOpAllowed(output: String, op: String): Boolean {
-        val modes = output.lineSequence().map { it.trim().removePrefix("Uid mode: ") }
-            .filter { it.startsWith("$op:") }
-            .map { it.substringAfter(':').substringBefore(';').trim() }.toList()
-        return modes.isNotEmpty() && modes.all { it == "allow" }
+        // An explicit UID mode takes precedence even if the package mode differs.
+        val row = uidMode(output, op) ?: output.lineSequence().map { it.trim() }
+            .firstOrNull { it.startsWith("$op:") } ?: return false
+        return row.substringAfter(':').substringBefore(';').trim() == "allow"
     }
 }

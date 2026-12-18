@@ -1,5 +1,7 @@
 package com.styly.mdmclient
 
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.content.pm.PermissionInfo
 import org.junit.Assert.*
 import org.junit.Test
@@ -96,5 +98,35 @@ class InstallPermissionsTest {
         assertThrows(IllegalArgumentException::class.java) {
             InstallPermissions.apply("x;id", listOf(camera), { false }) { throw AssertionError(it) }
         }
+    }
+
+    @Test fun notificationGrantRequiresBothStoredAndEffectivePermission() {
+        val flag = PackageInfo.REQUESTED_PERMISSION_GRANTED
+        assertFalse(InstallPermissions.grantConfirmed(0, PackageManager.PERMISSION_GRANTED))
+        assertFalse(InstallPermissions.grantConfirmed(flag, PackageManager.PERMISSION_DENIED))
+        assertTrue(InstallPermissions.grantConfirmed(flag, PackageManager.PERMISSION_GRANTED))
+    }
+
+    @Test fun explicitUidModeWinsAndIsRepairedAtTheSameScope() {
+        val op = "MANAGE_EXTERNAL_STORAGE"
+        val get = "appops get --user 0 $pkg $op"
+        val set = "appops set --user 0 --uid $pkg $op allow"
+        val commands = mutableListOf<String>()
+        var mode = "ignore"
+        fun run() = InstallPermissions.apply(pkg, listOf(files), { false }) { command ->
+            assertTrue(GrantAdb.supportsCommand(command))
+            commands.add(command)
+            when (command) {
+                get -> "Uid mode: $op: $mode\n$op: allow"
+                set -> { mode = "allow"; "" }
+                else -> error(command)
+            }
+        }
+        assertEquals("complete", run().status)
+        assertEquals(listOf(get, set, get), commands)
+        assertTrue(InstallPermissions.appOpAllowed("Uid mode: $op: allow\n$op: ignore", op))
+        commands.clear()
+        assertEquals("complete", run().status)
+        assertEquals(listOf(get), commands)
     }
 }
