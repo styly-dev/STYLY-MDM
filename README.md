@@ -130,7 +130,7 @@ Run these once per headset after installing the APK and before first launching t
 
 ```bash
 # API 30+ (Android 11+)
-adb shell appops set com.styly.mdmclient MANAGE_EXTERNAL_STORAGE allow
+adb shell appops set --uid com.styly.mdmclient MANAGE_EXTERNAL_STORAGE allow
 
 # API 29 (Android 10) — this app-op does not exist there
 adb shell pm grant com.styly.mdmclient android.permission.READ_EXTERNAL_STORAGE
@@ -255,7 +255,7 @@ Uploaded APKs are stored under `<data-dir>/apks/` (the data directory defaults t
 > **All-files access is required.** The PICO ToBService runs as a separate system-user process, so it cannot read APKs from the app's scoped storage — the client must write them to shared storage (`/sdcard/Download/styly-mdm/`). The client therefore declares `MANAGE_EXTERNAL_STORAGE`, which must be granted once per device (see [Grant permissions over ADB](#grant-permissions-over-adb)). Grant it during provisioning with:
 >
 > ```bash
-> adb shell appops set com.styly.mdmclient MANAGE_EXTERNAL_STORAGE allow
+> adb shell appops set --uid com.styly.mdmclient MANAGE_EXTERNAL_STORAGE allow
 > ```
 >
 > (or toggle **All files access** for the app in the headset's app settings). The client's own settings screen also shows the current grant status and a **Grant All Files Access** button that opens this settings page. Without it, installs fail with `pbsControlAPPManger returned 102: APK does not exist`.
