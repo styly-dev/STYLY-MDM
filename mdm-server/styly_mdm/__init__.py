@@ -5,7 +5,14 @@ push-job subsystem is installed before the application registers routes, while
 established non-push handlers remain in :mod:`styly_mdm.server`.
 """
 
+import os
+import sys
 from importlib.metadata import PackageNotFoundError, version
+
+# aiohttp reads this once when server imports aiohttp.web. Windows TransmitFile
+# rejects large APK responses with WinError 87, including long resume ranges.
+if sys.platform == "win32":
+    os.environ["AIOHTTP_NOSENDFILE"] = "1"
 
 from . import server as server
 from .push_runtime import install as _install_push_runtime

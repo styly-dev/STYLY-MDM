@@ -1461,6 +1461,16 @@ device-reachable console address.
 > the latest battery state in `device_registry.json`, so offline devices retain
 > their last-known battery percentage and charging state.
 
+**Windows downloads.** The standard server entry points set
+`AIOHTTP_NOSENDFILE=1` before importing `aiohttp.web`. Windows can reject
+large `TransmitFile` calls with `WinError 87` even after sending HTTP 200.
+This uses aiohttp's buffered `FileResponse` for APKs, the console and other
+static files, including byte ranges. Reads are bounded per transfer (256 KiB
+chunks in aiohttp 3.9.0 and 3.14.5), but copying through Python can cost CPU
+and throughput. If embedding the server on Windows and importing `aiohttp.web`
+first, set the variable before that import. Other platforms keep their defaults.
+Push/Sync and venue map downloads already use bounded `stream_file` writes.
+
 > **Transfer throttling.** An `INSTALL_APK` or a `PUSH_FILES` targeting a large group
 > would otherwise make every device pull the file from the server at the same instant
 > and strain LAN/server bandwidth. The streamed APK upload limit is 4 GiB.

@@ -1,6 +1,9 @@
 """Regression coverage for APK upload limits and device download URLs."""
 
 import asyncio
+import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -11,6 +14,24 @@ import pytest
 
 from server_test_helpers import reset_server_state
 from styly_mdm import server
+
+
+def test_default_file_response_uses_buffered_downloads_only_on_windows():
+    # Start clean: this test module already imported aiohttp before styly_mdm.
+    env = os.environ.copy()
+    env.pop("AIOHTTP_NOSENDFILE", None)
+    probe = (
+        "import styly_mdm\n"
+        "from aiohttp.web_fileresponse import NOSENDFILE\n"
+        "print(NOSENDFILE)"
+    )
+    result = subprocess.check_output(
+        [sys.executable, "-c", probe],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        text=True,
+    )
+    assert result.strip() == str(sys.platform == "win32")
 
 
 @pytest.fixture
@@ -100,6 +121,11 @@ def test_uploaded_apk_remains_downloadable(app, monkeypatch):
             ) as response:
                 assert response.status == 200
                 assert await response.read() == payload
+
+            async with session.get(download, headers={"Range": "bytes=3-"}) as response:
+                assert response.status == 206
+                assert response.headers["Content-Range"] == f"bytes 3-{len(payload) - 1}/{len(payload)}"
+                assert await response.read() == payload[3:]
 
     asyncio.run(body())
 
