@@ -6,7 +6,9 @@ import hashlib
 import logging
 import os
 import shutil
+import stat
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 
 log = logging.getLogger("stylymdm.push.artifacts")
@@ -14,15 +16,33 @@ MANIFEST_PROTOCOL_MAX_METADATA_BYTES = 16 * 1024 * 1024
 
 
 def read_verified_manifest(path: Path, expected_sha256: str) -> bytes | None:
-    """Read only a bounded manifest whose exact bytes match the stored identity."""
+    """Read only a bounded manifest whose exact bytes match the stored identity.
+
+    Return None when the manifest is missing or wrong. Other read errors propagate
+    because they say nothing about the stored bytes.
+    """
     try:
         with path.open("rb") as handle:
             data = handle.read(MANIFEST_PROTOCOL_MAX_METADATA_BYTES + 1)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    except OSError:
+        # Opening a directory fails with a different error on Windows and POSIX.
+        if path.is_dir():
+            return None
+        raise
     if len(data) > MANIFEST_PROTOCOL_MAX_METADATA_BYTES:
         return None
     return data if hashlib.sha256(data).hexdigest() == expected_sha256 else None
+
+
+def is_file_of_size(path: Path, size: int) -> bool:
+    """Return False only for a missing or wrong file. Other read errors propagate."""
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size == size
 
 
 def strong_etag(sha256: str) -> str:
@@ -60,6 +80,23 @@ def artifact_child_for_removal(resolved_parent: Path, name: object) -> Path:
     if not path.is_symlink():
         _resolve_within_parent(path)
     return path
+
+
+def artifact_data_path(root: Path, record: Mapping[str, object]) -> Path:
+    artifact_format = record.get("artifact_format", "zip")
+    if artifact_format not in {"zip", "push_manifest_v1"}:
+        raise ValueError("unsupported artifact format")
+    path = resolve_artifact_child(root.resolve(), record.get("storage_name"))
+    if artifact_format == "push_manifest_v1":
+        return resolve_artifact_child(path, "data")
+    return path
+
+
+def artifact_manifest_path(root: Path, record: Mapping[str, object]) -> Path:
+    if record.get("artifact_format") != "push_manifest_v1":
+        raise ValueError("artifact does not use the manifest stream")
+    directory = resolve_artifact_child(root.resolve(), record.get("storage_name"))
+    return resolve_artifact_child(directory, "manifest.json")
 
 
 class ArtifactStore:
@@ -148,19 +185,10 @@ class ArtifactStore:
             raise
 
     def path_for_record(self, record: dict[str, object]) -> Path:
-        artifact_format = record.get("artifact_format", "zip")
-        if artifact_format not in {"zip", "push_manifest_v1"}:
-            raise ValueError("unsupported artifact format")
-        path = resolve_artifact_child(self.artifact_root.resolve(), record.get("storage_name"))
-        if artifact_format == "push_manifest_v1":
-            return resolve_artifact_child(path, "data")
-        return path
+        return artifact_data_path(self.artifact_root, record)
 
     def manifest_path_for_record(self, record: dict[str, object]) -> Path:
-        if record.get("artifact_format") != "push_manifest_v1":
-            raise ValueError("artifact does not use the manifest stream")
-        directory = resolve_artifact_child(self.artifact_root.resolve(), record.get("storage_name"))
-        return resolve_artifact_child(directory, "manifest.json")
+        return artifact_manifest_path(self.artifact_root, record)
 
     @staticmethod
     def remove_artifact(root: Path, storage_name: str) -> bool:

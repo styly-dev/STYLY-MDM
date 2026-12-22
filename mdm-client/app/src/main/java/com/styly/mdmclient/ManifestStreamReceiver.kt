@@ -8,6 +8,7 @@ import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
@@ -18,7 +19,7 @@ import java.text.Normalizer
 import java.util.Locale
 import java.security.MessageDigest
 import okhttp3.OkHttpClient
-import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -88,7 +89,7 @@ internal class ManifestStreamReceiver(
 
         if (Files.isSymbolicLink(work.toPath())) throw invalidManifest("job work directory is a symbolic link")
         if (!work.isDirectory) throw invalidManifest("job work directory is unavailable")
-        val staging = File(work, "staging")
+        val staging = File(readResumeState { work.canonicalFile }, "staging")
         val manifestFile = File(work, MANIFEST_FILE)
         val applyPlanFile = File(work, APPLY_PLAN_FILE)
         val cachedManifest = readCachedManifest(manifestFile, manifestSha256, blobSize)
@@ -146,19 +147,15 @@ internal class ManifestStreamReceiver(
         return applyFiles(manifest, staging, destination, plan, applyPlanFile, command.deleteExtras)
     }
 
-    /** Reports a cheap, identity-bound byte offset for registration and reconciliation. */
+    /**
+     * Reports a cheap, identity-bound byte offset for registration and reconciliation.
+     * Throws when the cached manifest or apply record is invalid or cannot be read.
+     */
     fun validatedResumeOffset(command: PushProtocol.Command, work: File): Long {
         val expectedHash = command.manifestSha256 ?: return 0L
-        val manifest = try {
-            readCachedManifest(File(work, MANIFEST_FILE), expectedHash, command.artifactSize ?: return 0L) ?: return 0L
-        } catch (_: Exception) {
-            return 0L
-        }
-        val plan = try {
-            readApplyPlan(File(work, APPLY_PLAN_FILE), expectedHash, destination = null)
-        } catch (_: Exception) {
-            return 0L
-        }
+        val expectedSize = command.artifactSize ?: return 0L
+        val manifest = readCachedManifest(File(work, MANIFEST_FILE), expectedHash, expectedSize) ?: return 0L
+        val plan = readApplyPlan(File(work, APPLY_PLAN_FILE), expectedHash, destination = null)
         if (plan != null) return manifest.totalBytes
 
         val staging = File(work, "staging")
@@ -190,130 +187,84 @@ internal class ManifestStreamReceiver(
         return offset
     }
 
-    private fun fetchManifest(
-        url: String, expectedSha256: String, expectedEtag: String, resuming: Boolean,
-    ): ByteArray {
-        val deadline = ArtifactDownloadDeadline(monotonicMillis, noProgressTimeoutMs)
-        var retryIndex = 0
-        deadline.use {
+    /** Repeats one GET until [receive] returns a value, inside the no-progress deadline. */
+    private fun <T : Any> getWithRetry(
+        url: String,
+        etag: String,
+        offset: () -> Long,
+        receive: (Response, Long, ArtifactDownloadDeadline) -> T?,
+    ): T {
+        ArtifactDownloadDeadline(monotonicMillis, noProgressTimeoutMs).use { deadline ->
             while (true) {
                 deadline.remaining()
-                val request = Request.Builder()
-                    .url(url)
-                    .header("Accept-Encoding", "identity")
-                    .header("If-Match", expectedEtag)
-                    .get()
-                    .build()
-                val call = client.newCall(request)
+                val requestedOffset = offset()
+                val call = client.newCall(artifactRequestBuilder(url, etag, requestedOffset).build())
                 deadline.attach(call)
-                val response = try {
-                    call.execute()
-                } catch (error: IOException) {
-                    deadline.attach(null)
-                    deadline.remaining()
-                    waitBeforeRetry(deadline, retryIndex++)
-                    continue
-                }
-                var receivedBytes = false
                 try {
-                    deadline.remaining()
-                    response.checkPushLease()
-                    if (response.code != 200) rejectArtifactStatus(response.code, resuming)
-                    checkArtifactIdentity(response, expectedEtag, resuming)
-                    val body = response.body ?: throw IOException("manifest response has no body")
-                    val declaredSize = body.contentLength()
-                    if (declaredSize > MAX_MANIFEST_BYTES) throw invalidManifest("manifest is too large")
-                    val output = ByteArrayOutputStream(minOf(declaredSize.coerceAtLeast(0L), 64 * 1024L).toInt())
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            deadline.remaining()
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            if (read == 0) continue
-                            if (output.size().toLong() + read > MAX_MANIFEST_BYTES) {
-                                throw invalidManifest("manifest is too large")
-                            }
-                            output.write(buffer, 0, read)
-                            receivedBytes = true
-                            deadline.receivedBytes()
-                        }
+                    call.execute().use { response ->
+                        deadline.remaining()
+                        response.checkPushLease()
+                        receive(response, requestedOffset, deadline)?.let { return it }
                     }
-                    val bytes = output.toByteArray()
-                    if (declaredSize >= 0L && bytes.size.toLong() != declaredSize) {
-                        throw retryableDownloadFailure("manifest response ended before its declared size")
-                    }
-                    val actual = sha256(bytes)
-                    if (actual != expectedSha256) throw artifactIdentityMismatch("manifest SHA-256 does not match the job")
-                    return bytes
-                } catch (error: PushWorkerException) {
-                    if (error.recovery != PushFailureRecovery.RetryWithinDeadline) throw error
-                    deadline.remaining()
-                    if (receivedBytes) retryIndex = 0
-                    waitBeforeRetry(deadline, retryIndex++)
-                    continue
-                } catch (error: IOException) {
-                    deadline.remaining()
-                    if (receivedBytes) retryIndex = 0
-                    waitBeforeRetry(deadline, retryIndex++)
-                    continue
-                } finally {
-                    deadline.attach(null)
-                    response.close()
-                }
-            }
-        }
-    }
-
-    private fun receiveBlob(command: PushProtocol.Command, manifest: Manifest, staging: File, cursor: Cursor) {
-        val url = command.artifactUrl
-        val expectedEtag = requireNotNull(command.artifactEtag)
-        val deadline = ArtifactDownloadDeadline(monotonicMillis, noProgressTimeoutMs)
-        var retryIndex = 0
-        deadline.use {
-            while (cursor.streamOffset < manifest.totalBytes) {
-                deadline.remaining()
-                val requestedOffset = cursor.streamOffset
-                val builder = Request.Builder()
-                    .url(url)
-                    .header("Accept-Encoding", "identity")
-                    .header("If-Match", expectedEtag)
-                    .get()
-                if (requestedOffset > 0L) builder.header("Range", "bytes=$requestedOffset-")
-                val call = client.newCall(builder.build())
-                deadline.attach(call)
-                val response = try {
-                    call.execute()
-                } catch (error: IOException) {
-                    deadline.attach(null)
-                    deadline.remaining()
-                    waitBeforeRetry(deadline, retryIndex++)
-                    continue
-                }
-                try {
-                    deadline.remaining()
-                    response.checkPushLease()
-                    // Shared with the ZIP download: a 206 may end early, and this loop requests the rest.
-                    val range = checkArtifactResponse(response, requestedOffset, manifest.totalBytes, expectedEtag)
-                    val body = response.body ?: throw IOException("data response has no body")
-                    if (range.start == 0L && requestedOffset > 0L) {
-                        resetStaging(staging)
-                        resetCursor(cursor)
-                    }
-                    writeBlobRange(body.byteStream(), range.length, manifest, staging, cursor, deadline)
-                    retryIndex = 0
                 } catch (error: Exception) {
                     val failure = error.classifyArtifactCleanupFailure()
                     if (failure !is IOException &&
                         (failure as? PushWorkerException)?.recovery != PushFailureRecovery.RetryWithinDeadline
                     ) throw failure
-                    if (cursor.streamOffset > requestedOffset) retryIndex = 0
-                    waitBeforeRetry(deadline, retryIndex++)
+                    retryDelay(deadline.nextRetryDelay())
                 } finally {
                     deadline.attach(null)
-                    response.close()
                 }
             }
+        }
+    }
+
+    private fun fetchManifest(
+        url: String, expectedSha256: String, expectedEtag: String, resuming: Boolean,
+    ): ByteArray = getWithRetry(url, expectedEtag, offset = { 0L }) { response, _, deadline ->
+        if (response.code != 200) rejectArtifactStatus(response.code, resuming)
+        checkArtifactIdentity(response, expectedEtag, resuming)
+        val body = response.body ?: throw IOException("manifest response has no body")
+        val declaredSize = body.contentLength()
+        if (declaredSize > MAX_MANIFEST_BYTES) throw invalidManifest("manifest is too large")
+        val output = ByteArrayOutputStream(declaredSize.coerceIn(0L, 64 * 1024L).toInt())
+        body.byteStream().use { input ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                deadline.remaining()
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read == 0) continue
+                if (output.size().toLong() + read > MAX_MANIFEST_BYTES) throw invalidManifest("manifest is too large")
+                output.write(buffer, 0, read)
+                deadline.receivedBytes()
+            }
+        }
+        val bytes = output.toByteArray()
+        if (declaredSize >= 0L && bytes.size.toLong() != declaredSize) {
+            throw retryableDownloadFailure("manifest response ended before its declared size")
+        }
+        if (sha256(bytes) != expectedSha256) throw artifactIdentityMismatch("manifest SHA-256 does not match the job")
+        bytes
+    }
+
+    private fun receiveBlob(command: PushProtocol.Command, manifest: Manifest, staging: File, cursor: Cursor) {
+        val etag = requireNotNull(command.artifactEtag)
+        getWithRetry(command.artifactUrl, etag, offset = { cursor.streamOffset }) { response, requestedOffset, deadline ->
+            // Shared with the ZIP download: a 206 may end early, and the next GET requests the rest.
+            val range = checkArtifactResponse(response, requestedOffset, manifest.totalBytes, etag)
+            val body = response.body ?: throw IOException("data response has no body")
+            if (range.start == 0L && requestedOffset > 0L) {
+                resetStaging(staging)
+                resetCursor(cursor)
+            }
+            try {
+                writeBlobRange(body.byteStream(), range.length, manifest, staging, cursor, deadline)
+            } catch (error: IOException) {
+                // The connection can fail after the last file was verified. Nothing is left to request.
+                if (cursor.entryIndex < manifest.entries.size) throw error
+            }
+            Unit.takeIf { cursor.streamOffset >= manifest.totalBytes }
         }
     }
 
@@ -416,7 +367,7 @@ internal class ManifestStreamReceiver(
 
     private fun reconcileStaging(manifest: Manifest, staging: File): Cursor {
         ensureDirectory(staging)
-        checkStagingTree(manifest, staging)
+        val stagedPaths = checkStagingTree(manifest, staging)
         var offset = 0L
         var index = 0
         var partialLength = 0L
@@ -435,16 +386,10 @@ internal class ManifestStreamReceiver(
             if (!file.exists()) break
             if (!file.isFile || Files.isSymbolicLink(file.toPath())) throw invalidManifest("staged path is not a regular file")
             val length = file.length()
-            if (length > entry.size) {
-                deleteStagedFile(file)
-                break
-            }
+            if (length > entry.size) break
             val digest = digestFile(file, buffer)
             if (length == entry.size) {
-                if (digest.hexDigest() != entry.sha256) {
-                    deleteStagedFile(file)
-                    break
-                }
+                if (digest.hexDigest() != entry.sha256) break
                 // Matching bytes can still be in the page cache after a failed sync.
                 // Reopen without truncating and require a successful sync before reuse.
                 finishEntryOutput(openEntry(staging, entry, entry.size))
@@ -458,9 +403,12 @@ internal class ManifestStreamReceiver(
             break
         }
 
-        for (later in manifest.entries.drop(index + if (partialLength > 0L) 1 else 0)) {
-            val file = safeChild(staging, later.path) ?: throw invalidManifest("unsafe staging path")
-            if (file.exists() && !deleteStagedFile(file)) {
+        // Discard the first unusable file and everything after it.
+        for (later in index + (if (partialLength > 0L) 1 else 0) until manifest.entries.size) {
+            val path = manifest.entries[later].path
+            if (path !in stagedPaths) continue
+            val file = safeChild(staging, path) ?: throw invalidManifest("unsafe staging path")
+            if (file.exists() && !file.delete()) {
                 throw PushWorkerException("storage_write_failed", "Could not discard an unverified staged file")
             }
         }
@@ -470,12 +418,13 @@ internal class ManifestStreamReceiver(
     private fun reconcileAppliedFiles(manifest: Manifest, staging: File, destination: File): Set<String> {
         ensureDirectory(staging)
         checkStagingTree(manifest, staging)
+        val destinationRoot = readResumeState { destination.canonicalFile }
         val alreadyPlaced = HashSet<String>()
         val buffer = ByteArray(BUFFER_SIZE)
         for (entry in manifest.entries) {
             val staged = ensureStagedFile(staging, entry.path)
             if (Files.notExists(staged.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                val target = safeDestinationFile(destination, entry.path)
+                val target = safeDestinationFile(destinationRoot, entry.path)
                 if (!matchesHash(target, entry, buffer)) {
                     throw applyRecoveryFailure("cannot confirm whether a staged file was placed")
                 }
@@ -605,11 +554,7 @@ internal class ManifestStreamReceiver(
             writeApplyPlanAtomically(planFile, saved.copy(plannedDeletes = planned, pendingDeletes = batch))
             for (path in batch) {
                 val entry = plan.files.getValue(path)
-                if (entry.delete()) {
-                    deleted++
-                } else if (entry.exists()) {
-                    throw PushWorkerException("apply_failed", "Could not remove an extra file")
-                }
+                if (deleteExtra(entry)) deleted++
             }
         }
         // Once pruning finishes, a recreated file at the same path is a new deletion.
@@ -617,11 +562,19 @@ internal class ManifestStreamReceiver(
             writeApplyPlanAtomically(planFile, saved.copy(plannedDeletes = deleted, pendingDeletes = emptyList()))
         }
         for (directory in plan.directories) {
-            if (directory.isDirectory && directory.list()?.isEmpty() == true &&
-                !directory.delete() && directory.exists()
-            ) throw PushWorkerException("apply_failed", "Could not remove an extra directory")
+            if (directory.isDirectory) deleteExtra(directory, directory = true)
         }
         return deleted
+    }
+
+    /** Returns false when the path is already gone. A directory may also stay because it is in use. */
+    private fun deleteExtra(entry: File, directory: Boolean = false): Boolean = try {
+        Files.deleteIfExists(entry.toPath())
+    } catch (error: IOException) {
+        if (directory && error is DirectoryNotEmptyException) false
+        else throw PushWorkerException(
+            "apply_failed", "Could not remove an extra ${if (directory) "directory" else "file"}", error,
+        )
     }
 
     private fun parseManifest(bytes: ByteArray, expectedBlobSize: Long): Manifest {
@@ -654,6 +607,7 @@ internal class ManifestStreamReceiver(
                 for ((partIndex, part) in parts.withIndex()) {
                     if (part.isBlank() || part == "." || part == "..") throw invalidManifest("manifest path is unsafe")
                     prefix = if (prefix.isEmpty()) part else "$prefix/$part"
+                    if (prefix in directories) continue
                     val folded = pathKey(prefix)
                     val previous = caseNames.putIfAbsent(folded, prefix)
                     if (previous != null && previous != prefix) {
@@ -685,7 +639,7 @@ internal class ManifestStreamReceiver(
         var added = 0
         var updated = 0
         for (entry in manifest.entries) {
-            val target = safeDestinationFile(root, entry.path)
+            val target = File(root, entry.path)
             validateDestinationAncestors(root, target)
             when {
                 Files.isSymbolicLink(target.toPath()) || target.isDirectory ->
@@ -724,44 +678,39 @@ internal class ManifestStreamReceiver(
     }
 
     private fun ensureStagedFile(staging: File, path: String): File {
-        val file = safeChild(staging, path) ?: throw invalidManifest("manifest path escapes staging")
-        var parent = file.parentFile ?: throw invalidManifest("staging parent is missing")
-        val rootPath = staging.canonicalPath
-        val parents = ArrayList<File>()
-        while (true) {
-            val parentPath = parent.canonicalPath
-            if (parentPath == rootPath) break
-            if (!parentPath.startsWith(rootPath + File.separator)) {
-                throw invalidManifest("manifest path escapes staging")
-            }
-            validateParent(parent, "staging", ::invalidManifest)
-            parents.add(parent)
-            parent = parent.parentFile ?: throw invalidManifest("staging path escapes its root")
+        val file = File(staging, path)
+        val missing = ArrayList<File>()
+        checkDestinationPath(staging, file, onEscape = { throw invalidManifest("manifest path escapes staging") }) {
+            validateParent(it, "staging", ::invalidManifest)
+            if (!it.exists()) missing.add(it)
         }
-        for (directory in parents.asReversed()) {
-            if (!directory.exists() && !directory.mkdir()) {
+        for (directory in missing.asReversed()) {
+            if (!directory.mkdir() && !directory.isDirectory) {
                 throw PushWorkerException("storage_write_failed", "Could not create staged directory")
             }
         }
-        if (!file.canonicalPath.startsWith(rootPath + File.separator)) throw invalidManifest("manifest path escapes staging")
+        if (missing.isNotEmpty() && safeChild(staging, path) == null) {
+            throw invalidManifest("manifest path escapes staging")
+        }
         return file
     }
 
+    /** [root] must be canonical. */
     private fun safeChild(root: File, relative: String): File? {
         if (relative.startsWith('/') || '\u0000' in relative) return null
         val target = File(root, relative)
-        val rootPath = root.canonicalPath
-        val targetPath = target.absoluteFile.normalizePath()
-        return target.takeIf { targetPath.startsWith(rootPath + File.separator) }
+        return target.takeIf { it.normalizePath().startsWith(root.path + File.separator) }
     }
 
     /**
      * Walks the staging tree once before any staged file is hashed or deleted, rejecting
      * symbolic links and any file or directory that the manifest does not name.
+     * Returns the paths of the staged files.
      */
-    private fun checkStagingTree(manifest: Manifest, staging: File) {
+    private fun checkStagingTree(manifest: Manifest, staging: File): Set<String> {
         if (Files.isSymbolicLink(staging.toPath())) throw invalidManifest("staging contains a symbolic link")
         val expected = manifest.entries.mapTo(HashSet()) { it.path }
+        val staged = HashSet<String>()
         fun visit(directory: File, prefix: String) {
             val children = directory.listFiles() ?: throw invalidManifest("could not list staging directory")
             for (child in children) {
@@ -772,29 +721,33 @@ internal class ManifestStreamReceiver(
                     visit(child, relative)
                 } else if (relative !in expected) {
                     throw invalidManifest("staging contains an unexpected file")
+                } else {
+                    staged.add(relative)
                 }
             }
         }
         visit(staging, "")
+        return staged
     }
 
     private fun readCachedManifest(file: File, expectedSha256: String, expectedBlobSize: Long): Manifest? {
-        if (!file.isFile) return null
-        if (Files.isSymbolicLink(file.toPath()) || file.length() !in 1..MAX_MANIFEST_BYTES.toLong()) {
+        val attributes = readResumeState { readAttributesOrNull(file) } ?: return null
+        if (!attributes.isRegularFile || attributes.size() !in 1..MAX_MANIFEST_BYTES.toLong()) {
             throw invalidManifest("cached manifest is invalid")
         }
-        val bytes = file.readBytes()
+        val bytes = readResumeState { file.readBytes() }
         if (sha256(bytes) != expectedSha256) throw invalidManifest("cached manifest does not match the job")
         return parseManifest(bytes, expectedBlobSize)
     }
 
     private fun readApplyPlan(file: File, manifestSha256: String, destination: File?): ApplyPlan? {
-        if (!file.exists()) return null
-        if (!file.isFile || Files.isSymbolicLink(file.toPath()) || file.length() > MAX_APPLY_PLAN_BYTES) {
+        val attributes = readResumeState { readAttributesOrNull(file) } ?: return null
+        if (!attributes.isRegularFile || attributes.size() > MAX_APPLY_PLAN_BYTES) {
             throw applyRecoveryFailure("apply recovery record is invalid")
         }
+        val text = readResumeState { file.readText(Charsets.UTF_8) }
         return try {
-            val json = JSONObject(file.readText(Charsets.UTF_8))
+            val json = JSONObject(text)
             val planned = if (json.isNull("deleted")) 0 else json.getInt("deleted")
             val pending = if (planned == 0) JSONArray() else json.getJSONArray("pending_deletes")
             if (pending.length() > PRUNE_BATCH_SIZE) throw applyRecoveryFailure("invalid deletion batch")
@@ -846,12 +799,8 @@ internal class ManifestStreamReceiver(
         }
     }
 
-    private fun matchingAttributes(file: File, entry: Entry): BasicFileAttributes? = try {
-        Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-            .takeIf { it.isRegularFile && it.size() == entry.size }
-    } catch (_: NoSuchFileException) {
-        null
-    }
+    private fun matchingAttributes(file: File, entry: Entry): BasicFileAttributes? =
+        readResumeState { readAttributesOrNull(file) }?.takeIf { it.isRegularFile && it.size() == entry.size }
 
     private fun matchesHash(file: File, entry: Entry, buffer: ByteArray): Boolean {
         val before = matchingAttributes(file, entry) ?: return false
@@ -862,15 +811,7 @@ internal class ManifestStreamReceiver(
     }
 
     private fun digestFile(file: File, buffer: ByteArray): MessageDigest = try {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
-            }
-        }
-        digest
+        MessageDigest.getInstance("SHA-256").apply { updateWithFile(file, buffer = buffer) }
     } catch (error: IOException) {
         throw PushWorkerException("storage_write_failed", error.message ?: "Could not read file during Resume", error)
     }
@@ -905,8 +846,6 @@ internal class ManifestStreamReceiver(
 
     private fun isEmptyDirectory(directory: File): Boolean = directory.isDirectory && directory.list()?.isEmpty() == true
 
-    private fun deleteStagedFile(file: File): Boolean = !file.exists() || file.delete()
-
     private fun relativePath(root: File, child: File): String =
         child.relativeTo(root).path.replace(File.separatorChar, '/')
 
@@ -925,12 +864,6 @@ internal class ManifestStreamReceiver(
     private fun retryableDownloadFailure(detail: String): PushWorkerException = PushWorkerException(
         "download_failed", detail, recovery = PushFailureRecovery.RetryWithinDeadline,
     )
-
-    private fun waitBeforeRetry(deadline: ArtifactDownloadDeadline, retryIndex: Int) {
-        val wait = artifactRetryDelayMillis(retryIndex).coerceAtMost(deadline.remaining())
-        retryDelay(wait)
-        deadline.remaining()
-    }
 
     private fun safeAdd(left: Long, right: Long): Long {
         if (right < 0L || left > Long.MAX_VALUE - right) throw invalidManifest("manifest byte count overflow")

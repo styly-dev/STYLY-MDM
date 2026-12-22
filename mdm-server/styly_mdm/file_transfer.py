@@ -94,7 +94,8 @@ async def stream_file(
                 while remaining > 0:
                     chunk = await asyncio.to_thread(handle.read, min(1024 * 1024, remaining))
                     if not chunk:
-                        break
+                        # Raising closes the connection, so the client can ask for the rest at once.
+                        raise OSError(f"file ended {remaining} bytes before its expected size")
                     write = response.write(chunk)
                     if write_timeout_seconds is None:
                         await write

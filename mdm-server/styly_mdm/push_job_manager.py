@@ -10,6 +10,7 @@ commit, matching the Issue #91 design.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import uuid
 from collections.abc import Iterable, Mapping
@@ -17,7 +18,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from .push_artifacts import read_verified_manifest, resolve_artifact_child
+from .push_artifacts import (
+    artifact_data_path,
+    artifact_manifest_path,
+    is_file_of_size,
+    read_verified_manifest,
+)
 from .push_job_store import PushJobStore, StoreConflict, StoreNotFound, now_ms
 from .push_jobs import (
     CAP_PUSH_MANIFEST_V1,
@@ -36,6 +42,8 @@ from .push_jobs import (
     require_uuid,
     validate_device_transition,
 )
+
+log = logging.getLogger("stylymdm.push.manager")
 
 
 NON_TERMINAL_JOB_VALUES = (
@@ -269,38 +277,36 @@ class PushJobManager:
 
     @staticmethod
     def _artifact_file_available(artifact: Mapping[str, Any], root: Path | None) -> bool:
-        """Check immutable bytes while the caller holds the artifact transaction."""
+        """Check immutable bytes while the caller holds the artifact transaction.
+
+        A read error does not prove that the bytes are gone, so it must not end or
+        reject work. The artifact routes check the bytes again when serving them.
+        """
         if root is None:
             return False
         try:
-            artifact_format = artifact["artifact_format"] if "artifact_format" in artifact.keys() else "zip"
-            path = resolve_artifact_child(root.resolve(), artifact["storage_name"])
-            if artifact_format == "push_manifest_v1":
-                blob_path = resolve_artifact_child(path, "data")
-                manifest_path = resolve_artifact_child(path, "manifest.json")
-                if not path.is_dir() or not blob_path.is_file():
-                    return False
-                if blob_path.stat().st_size != artifact["byte_size"]:
-                    return False
-                manifest = read_verified_manifest(manifest_path, artifact["sha256"])
-                if manifest is None:
-                    return False
-                value = json.loads(manifest)
-                if not isinstance(value, dict):
-                    return False
-                files = value.get("files")
-                return (
-                    value.get("version") == 1
-                    and isinstance(files, list)
-                    and len(files) == artifact["entry_count"]
-                    and sum(item["size"] for item in files) == artifact["byte_size"]
-                )
+            record = dict(artifact)
+            if not is_file_of_size(artifact_data_path(root, record), record["byte_size"]):
+                return False
+            if record.get("artifact_format", "zip") == "zip":
+                return True
+            manifest = read_verified_manifest(artifact_manifest_path(root, record), record["sha256"])
+            if manifest is None:
+                return False
+            value = json.loads(manifest)
+            if not isinstance(value, dict):
+                return False
+            files = value.get("files")
             return (
-                artifact_format == "zip"
-                and path.is_file()
-                and path.stat().st_size == artifact["byte_size"]
+                value.get("version") == 1
+                and isinstance(files, list)
+                and len(files) == record["entry_count"]
+                and sum(item["size"] for item in files) == record["byte_size"]
             )
-        except (OSError, ValueError, RuntimeError, TypeError, KeyError, json.JSONDecodeError):
+        except OSError as error:
+            log.warning("Could not check Push artifact %s: %s", artifact["storage_name"], error)
+            return True
+        except (ValueError, RuntimeError, TypeError, KeyError, json.JSONDecodeError):
             return False
 
     async def retry_failed(

@@ -99,15 +99,92 @@ class ManifestStreamReceiverTest {
 
     @Test
     fun `manifest rejects paths that alias through ancestor casing`() {
-        val manifest = manifest("A/f" to "one".toByteArray(), "a/F" to "two".toByteArray())
-        val destination = tmp.newFolder("case-collision-destination")
-        val existing = File(destination, "keep").apply { writeText("keep") }
-        val (result, requestCount) = manifest.runFresh(destination, deleteExtras = true)
+        // The second pair differs only in the folder name.
+        for (alias in listOf("a/F", "a/g")) {
+            val manifest = manifest("A/f" to "one".toByteArray(), alias to "two".toByteArray())
+            val destination = tmp.newFolder()
+            val existing = File(destination, "keep").apply { writeText("keep") }
+            val (result, requestCount) = manifest.runFresh(destination, deleteExtras = true)
 
-        assertEquals("fail", result.status)
-        assertEquals("validation_failed", result.failureCode)
-        assertEquals("keep", existing.readText())
-        assertEquals(1, requestCount)
+            assertEquals("fail", result.status)
+            assertEquals("validation_failed", result.failureCode)
+            assertEquals("keep", existing.readText())
+            assertEquals(1, requestCount)
+        }
+    }
+
+    @Test
+    fun `manifest push keeps files that are not in the manifest`() {
+        val content = "new".toByteArray()
+        val destination = tmp.newFolder()
+        val extra = File(destination, "folder/extra").apply {
+            parentFile!!.mkdirs()
+            writeText("keep")
+        }
+        val (result, _) = manifest("folder/video" to content).runFresh(destination, content)
+
+        assertEquals(result.detail, "success", result.status)
+        assertEquals(0, result.deleted)
+        assertEquals("keep", extra.readText())
+        assertArrayEquals(content, File(destination, "folder/video").readBytes())
+    }
+
+    @Test
+    fun `manifest changes nothing at the destination without the applying checkpoint`() {
+        val content = "new".toByteArray()
+        val destination = tmp.newFolder()
+        val target = File(destination, "video").apply { writeText("old") }
+        val extra = File(destination, "extra").apply { writeText("keep") }
+        val (result, _) = manifest("video" to content).runFresh(
+            destination, content, deleteExtras = true, callbacks = workerCallbacks(beforeApply = { false }),
+        )
+
+        assertEquals("client_persistence_unavailable", result.failureCode)
+        assertEquals("old", target.readText())
+        assertEquals("keep", extra.readText())
+    }
+
+    @Test
+    fun `sync reports an extra file that cannot be deleted`() {
+        val content = "new".toByteArray()
+        val destination = tmp.newFolder()
+        val locked = File(destination, "locked").apply { mkdir() }
+        File(locked, "extra").writeText("keep")
+        org.junit.Assume.assumeTrue("host cannot deny deletes", locked.setWritable(false) && !locked.canWrite())
+        try {
+            val (result, _) = manifest("video" to content).runFresh(destination, content, deleteExtras = true)
+            assertEquals("apply_failed", result.failureCode)
+            assertArrayEquals(content, File(destination, "video").readBytes())
+        } finally {
+            assertTrue(locked.setWritable(true))
+        }
+    }
+
+    @Test
+    fun `unreadable metadata keeps staged bytes for manual resume`() {
+        val content = "content".toByteArray()
+        val manifest = manifest("video" to content)
+        val work = tmp.newFolder()
+        val destination = tmp.newFolder()
+        TestHttpServer(listOf(manifest.response, partialHttpResponse(content, 3, manifest.etag))).use { server ->
+            val command = manifest.commandFor(server.url)
+            manifest.seedDownload(work, command)
+            File(work, "staging/video").writeBytes(content.copyOfRange(0, 3))
+            val receiver = worker(work, { destination })
+
+            val failed = withReadsDenied(File(work, "metadata.json")) {
+                assertEquals(0L, receiver.validatedResumeOffset(command))
+                receiver.execute(command, workerCallbacks()).interruptedOutcome()
+            }
+            assertEquals("storage_write_failed", failed.reason)
+            assertEquals(3L, receiver.validatedResumeOffset(command))
+
+            val resumed = receiver.execute(command, workerCallbacks()).completedResult()
+            assertEquals(resumed.detail, "success", resumed.status)
+            assertArrayEquals(content, File(destination, "video").readBytes())
+            assertEquals(2, server.requests.size)
+            assertTrue(server.requests.last().contains("Range: bytes=3-"))
+        }
     }
 
     @Test
@@ -414,6 +491,109 @@ class ManifestStreamReceiverTest {
     }
 
     @Test
+    fun `manifest request retries after a temporary server read error`() {
+        val content = "blob".toByteArray()
+        val manifest = manifest("video" to content)
+        val busy = response("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0")
+        val retries = mutableListOf<Long>()
+        val destination = tmp.newFolder()
+        val responses = listOf(busy, busy, manifest.response, busy, manifest.blobResponse(content))
+        TestHttpServer(responses).use { server ->
+            val result = worker(tmp.newFolder(), { destination }, retryDelay = { retries += it })
+                .execute(manifest.commandFor(server.url), workerCallbacks()).completedResult()
+
+            assertEquals(result.detail, "success", result.status)
+            assertEquals(listOf(1_000L, 2_000L, 1_000L), retries)
+            assertArrayEquals(content, File(destination, "video").readBytes())
+        }
+    }
+
+    @Test
+    fun `a connection lost after the last verified byte needs no further request`() {
+        val content = "blob".toByteArray()
+        val manifest = manifest("video" to content, "empty" to byteArrayOf())
+        // The chunked body holds every byte but never sends its final chunk.
+        val unfinished = response(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nETag: ${manifest.etag}",
+            "4\r\nblob\r\n".toByteArray(),
+        )
+        val destination = tmp.newFolder()
+        TestHttpServer(listOf(manifest.response, unfinished)).use { server ->
+            val result = worker(tmp.newFolder(), { destination }, retryDelay = { error("unexpected retry") })
+                .execute(manifest.commandFor(server.url), workerCallbacks()).completedResult()
+
+            assertEquals(result.detail, "success", result.status)
+            assertArrayEquals(content, File(destination, "video").readBytes())
+            assertEquals(2, server.requests.size)
+        }
+    }
+
+    @Test
+    fun `unreadable resume files keep the download or placement for manual resume`() {
+        val content = "content".toByteArray()
+        val manifest = manifest("video" to content)
+        for (name in listOf("manifest.json", "manifest-apply.json")) {
+            val work = tmp.newFolder()
+            val destination = tmp.newFolder()
+            val placing = name == "manifest-apply.json"
+            val replies = if (placing) listOf(manifest.response)
+                else listOf(manifest.response, partialHttpResponse(content, 3, manifest.etag))
+            TestHttpServer(replies).use { server ->
+                val command = manifest.commandFor(server.url)
+                if (placing) manifest.seedPlacement(work, command, destination) else manifest.seedDownload(work, command)
+                File(work, "staging/video").writeBytes(if (placing) content else content.copyOfRange(0, 3))
+                val receiver = worker(work, { destination })
+
+                val failed = withReadsDenied(File(work, name)) {
+                    receiver.execute(command, workerCallbacks()).interruptedOutcome()
+                }
+                assertEquals(name, "storage_write_failed", failed.reason)
+
+                val resumed = receiver.execute(command, workerCallbacks()).completedResult()
+                assertEquals(resumed.detail, "success", resumed.status)
+                assertArrayEquals(content, File(destination, "video").readBytes())
+                assertEquals(replies.size, server.requests.size)
+            }
+        }
+    }
+
+    @Test
+    fun `a write failure keeps staged bytes even when the metadata cannot be read afterwards`() {
+        val content = "content".toByteArray()
+        val manifest = manifest("video" to content)
+        val work = tmp.newFolder()
+        val metadata = File(work, "metadata.json")
+        var failing = true
+        val receiver = PushFilesWorker(
+            hasExternalStorageAccess = { true },
+            attemptDirectoryProvider = { work },
+            destinationProvider = { tmp.root },
+            storageOutputFactory = { file, append ->
+                if (failing) {
+                    org.junit.Assume.assumeTrue("host cannot deny reads", metadata.setReadable(false, false) && !metadata.canRead())
+                    throw java.io.IOException("Too many open files")
+                }
+                FileOutputStream(file, append)
+            },
+        )
+        val part = partialHttpResponse(content, 3, manifest.etag)
+        TestHttpServer(listOf(manifest.response, part, manifest.response, part)).use { server ->
+            val command = manifest.commandFor(server.url)
+            manifest.seedDownload(work, command)
+            File(work, "staging/video").writeBytes(content.copyOfRange(0, 3))
+            try {
+                assertEquals("storage_write_failed", receiver.execute(command, workerCallbacks()).interruptedOutcome().reason)
+            } finally {
+                assertTrue(metadata.setReadable(true))
+            }
+            failing = false
+            val resumed = receiver.execute(command, workerCallbacks()).completedResult()
+            assertEquals(resumed.detail, "success", resumed.status)
+            assertTrue(server.requests.last().contains("Range: bytes=3-"))
+        }
+    }
+
+    @Test
     fun `manifest push treats queued 503 as a transient failure inside the idle deadline`() {
         val content = "blob".toByteArray()
         val manifest = manifest("video" to content)
@@ -587,7 +767,7 @@ class ManifestStreamReceiverTest {
         val manifest = manifest("video" to content)
         val suffix = content.copyOfRange(2, content.size)
         val cases = listOf(
-            Triple("wrong-start", "bytes 3-${content.lastIndex}/${content.size}", suffix),
+            Triple("wrong-start", "bytes 3-${content.lastIndex}/${content.size}", content.copyOfRange(3, content.size)),
             Triple("past-the-end", "bytes 2-${content.size}/${content.size}", suffix + byteArrayOf(0)),
             Triple("length-mismatch", "bytes 2-${content.lastIndex}/${content.size}", suffix.copyOfRange(1, suffix.size)),
         )
@@ -770,7 +950,7 @@ class ManifestStreamReceiverTest {
             val destination = tmp.newFolder("sync-target-$failedEntry")
             val target = File(destination, "data").apply { writeText("old") }
             val extra = File(destination, "extra").apply { writeText("keep") }
-            val staged = File(work, "staging/$failedEntry")
+            val staged = File(work.canonicalFile, "staging/$failedEntry")
             var attempts = 0
             val receiver = PushFilesWorker(
                 hasExternalStorageAccess = { true },

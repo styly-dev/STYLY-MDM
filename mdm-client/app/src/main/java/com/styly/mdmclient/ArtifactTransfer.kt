@@ -27,6 +27,7 @@ internal class ArtifactDownloadDeadline(
     }
 
     private var lastProgress = clock()
+    private var retryIndex = 0
     private var expired = false
     private var closed = false
     private var call: Call? = null
@@ -56,7 +57,14 @@ internal class ArtifactDownloadDeadline(
         val now = clock()
         remainingAt(now)
         lastProgress = now
+        retryIndex = 0
     }
+
+    /** Returns the backoff before the next request. Received bytes start it over. */
+    @Synchronized fun nextRetryDelay(): Long =
+        artifactRetryDelayMillis(retryIndex).coerceAtMost(remaining()).also {
+            retryIndex = (retryIndex + 1).coerceAtMost(3)
+        }
 
     // Waiting for an explicit slot offer consumes no transfer time. Preserve the
     // budget already spent on failed HTTP requests and network backoff.
@@ -128,9 +136,12 @@ internal class PartialFileDigest(private val file: File) {
     }
 }
 
-private fun MessageDigest.updateWithFile(file: File, isCurrent: () -> Boolean) {
+internal fun MessageDigest.updateWithFile(
+    file: File,
+    isCurrent: () -> Boolean = { true },
+    buffer: ByteArray = ByteArray(64 * 1024),
+) {
     file.inputStream().use { input ->
-        val buffer = ByteArray(64 * 1024)
         while (true) {
             if (!isCurrent()) throw StaleConfigurationException()
             val read = input.read(buffer)
@@ -265,16 +276,12 @@ internal fun downloadArtifact(request: ArtifactDownloadRequest): File {
     }
 
     ArtifactDownloadDeadline(request.monotonicMillis, request.noProgressTimeoutMs).use { deadline ->
-        var retryIndex = 0
-        var receivedSinceRetry = false
         while (true) {
             deadline.remaining()
             try {
                 val offset = request.partialFile.takeIf { it.isFile }?.length() ?: 0L
                 val requestStarted = request.monotonicMillis()
-                val queuedDelay = downloadArtifactOnce(request, offset, deadline, digest) {
-                    receivedSinceRetry = true
-                }
+                val queuedDelay = downloadArtifactOnce(request, offset, deadline, digest)
                 if (queuedDelay != null) {
                     deadline.excludeQueueTime(requestStarted, queuedDelay)
                     request.retryDelay(queuedDelay)
@@ -295,11 +302,7 @@ internal fun downloadArtifact(request: ArtifactDownloadRequest): File {
                 if (!policy.retryWithinDeadline) throw classifiedError
             }
             if (request.partialFile.isFile && request.partialFile.length() == request.expectedSize) break
-            if (receivedSinceRetry) retryIndex = 0
-            receivedSinceRetry = false
-            val delay = artifactRetryDelayMillis(retryIndex).coerceAtMost(deadline.remaining())
-            retryIndex = (retryIndex + 1).coerceAtMost(3)
-            request.retryDelay(delay)
+            request.retryDelay(deadline.nextRetryDelay())
         }
     }
 
@@ -401,21 +404,21 @@ internal fun checkArtifactResponse(
     }
 }
 
+internal fun artifactRequestBuilder(url: String, etag: String, offset: Long): Request.Builder =
+    Request.Builder().url(url).header("Accept-Encoding", "identity").header("If-Match", etag)
+        .apply { if (offset > 0L) header("Range", "bytes=$offset-") }
+
 private fun downloadArtifactOnce(
     request: ArtifactDownloadRequest,
     offset: Long,
     deadline: ArtifactDownloadDeadline,
     digest: PartialFileDigest,
-    onBytesWritten: () -> Unit,
 ): Long? {
     ensureCurrent(request)
-    val builder = Request.Builder()
-        .url(requireNotNull(request.url) { "artifact transfer URL is unavailable" })
-        .header("Accept-Encoding", "identity")
-        .header("If-Match", request.expectedEtag)
+    val url = requireNotNull(request.url) { "artifact transfer URL is unavailable" }
+    val builder = artifactRequestBuilder(url, request.expectedEtag, offset)
     request.authorization?.let { builder.header("Authorization", it) }
     request.accept?.let { builder.header("Accept", it) }
-    if (offset > 0L) builder.header("Range", "bytes=$offset-")
     val call = request.client.newCall(builder.build())
     request.cancellation?.attach(call)
     deadline.attach(call)
@@ -443,7 +446,6 @@ private fun downloadArtifactOnce(
         val body = response.body ?: throw IOException("artifact response body is empty")
         writeArtifactBody(
             body.byteStream(), request, append = range.start > 0L, range.length, digest, deadline,
-            onBytesWritten,
         )
     } finally {
         deadline.attach(null)
@@ -460,7 +462,6 @@ private fun writeArtifactBody(
     expectedLength: Long,
     digest: PartialFileDigest,
     deadline: ArtifactDownloadDeadline,
-    onBytesWritten: () -> Unit,
 ) {
     var received = 0L
     input.use {
@@ -494,7 +495,6 @@ private fun writeArtifactBody(
                 }
                 digest.update(buffer, 0, read)
                 deadline.receivedBytes()
-                onBytesWritten()
             }
             if (received != expectedLength) {
                 throw PushWorkerException(

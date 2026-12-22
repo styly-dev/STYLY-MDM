@@ -1491,8 +1491,9 @@ device-reachable console address.
 > within that window. A slower download may still be running when its slot is
 > released. Every job-v1 Push
 > download requires an assignment-scoped HTTP lease. Its transfer slot ends before
-> validation or when the HTTP watchdog stops a stalled transfer; WebSocket loss
-> alone does not release it. See [Push ownership](PUSH_JOBS.md#ownership-model) and
+> validation or when the HTTP watchdog stops a stalled transfer. While data flows,
+> WebSocket loss alone does not release it. During manifest preparation, a device that
+> stays disconnected for 60 seconds loses the slot. See [Push ownership](PUSH_JOBS.md#ownership-model) and
 > [resumable artifact transfer](PUSH_JOBS.md#resumable-artifact-transfer) for the
 > release conditions, idle deadline, and coordinated rollout requirements.
 >

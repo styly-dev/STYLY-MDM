@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Callable, Iterator, MutableMapping
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from aiohttp import WSCloseCode, WSMsgType, web as aiohttp_web
 
@@ -64,6 +64,8 @@ _RECONCILIATION_POLL_INTERVAL = 1.0
 MANIFEST_PROTOCOL_MAX_ENTRIES = 100_000
 MANIFEST_PROTOCOL_MAX_PATH_BYTES = 4096
 MANIFEST_PROTOCOL_MAX_PATH_SEGMENTS = 128
+# Android shared storage cannot store a longer file or folder name.
+MANIFEST_PROTOCOL_MAX_NAME_BYTES = 255
 
 
 class _ManifestPathError(PushJobError):
@@ -108,6 +110,17 @@ class _ManifestUploadPaths:
             or path.count("/") >= MANIFEST_PROTOCOL_MAX_PATH_SEGMENTS
         ):
             raise _ManifestPathError(f"manifest path exceeds protocol limits: {path}")
+        for name in path.split("/"):
+            if len(name.encode("utf-8")) > MANIFEST_PROTOCOL_MAX_NAME_BYTES:
+                raise _ManifestPathError(
+                    f"file or folder name is longer than {MANIFEST_PROTOCOL_MAX_NAME_BYTES} "
+                    f"UTF-8 bytes: {name}"
+                )
+
+
+def _store_chunk(blob: BinaryIO, digest: Any, chunk: bytes) -> None:
+    blob.write(chunk)
+    digest.update(chunk)
 
 
 def _env_seconds(name: str, default: float) -> float:
@@ -122,14 +135,6 @@ def _env_positive_int(name: str, default: int, *, max_value: int | None = None) 
     if max_value is not None and value > max_value:
         raise ValueError(f"{name} must be <= {max_value}")
     return value
-
-
-def _is_file_of_size(path: Path, size: int) -> bool:
-    try:
-        stat = path.stat()
-    except OSError:
-        return False
-    return path.is_file() and stat.st_size == size
 
 
 def _uuid_v4_or_none(value: Any) -> str | None:
@@ -741,8 +746,7 @@ class PushRuntime:
                                 f"received {actual_bytes:,} bytes, exceeding configured server limit "
                                 f"of {self.manifest_max_bytes:,} bytes"
                             )
-                        await asyncio.to_thread(blob.write, chunk)
-                        digest.update(chunk)
+                        await asyncio.to_thread(_store_chunk, blob, digest, chunk)
                     uploaded_files.append({
                         "path": relative,
                         "size": file_size,
@@ -878,10 +882,7 @@ class PushRuntime:
                 }
             )
         try:
-            response = await self._serve_artifact(request, token, manifest=manifest)
-            if manifest and request.method == "GET" and response.status == 200:
-                self.leases.manifest_ready(token)
-            return response
+            return await self._serve_artifact(request, token, manifest=manifest)
         finally:
             self.leases.unclaim(token, task)
 
@@ -893,14 +894,17 @@ class PushRuntime:
             raise aiohttp_web.HTTPNotFound()
         if manifest:
             return await self._serve_manifest(request, token, record)
+        total = int(record["byte_size"])
         try:
             path = self.artifacts.path_for_record(record)
+            # Truncated or replaced bytes would yield a body shorter than its declared
+            # Content-Length, leaving the client waiting until its idle timeout.
+            available = await asyncio.to_thread(push_artifacts.is_file_of_size, path, total)
         except ValueError:
             raise aiohttp_web.HTTPNotFound()
-        total = int(record["byte_size"])
-        # Truncated or replaced bytes would yield a body shorter than its declared
-        # Content-Length, leaving the client waiting until its idle timeout.
-        if not await asyncio.to_thread(_is_file_of_size, path, total):
+        except OSError as error:
+            raise self._artifact_read_failed(record, error)
+        if not available:
             log.error("Push artifact bytes are missing or have the wrong size: %s", path)
             raise aiohttp_web.HTTPNotFound()
         return await stream_file(
@@ -917,17 +921,27 @@ class PushRuntime:
             on_progress=lambda byte_count: self.leases.progress(token, byte_count),
         )
 
+    @staticmethod
+    def _artifact_read_failed(record: dict[str, Any], error: OSError) -> aiohttp_web.HTTPException:
+        """Ask the device to retry: 404 would end its job and discard staged files."""
+        log.error("Could not read Push artifact %s: %s", record["artifact_id"], error)
+        return aiohttp_web.HTTPServiceUnavailable(headers={"Cache-Control": "no-store"})
+
     async def _serve_manifest(
         self, request: aiohttp_web.Request, token: str, record: dict[str, Any]
     ) -> aiohttp_web.StreamResponse:
         try:
             path = self.artifacts.manifest_path_for_record(record)
+            manifest = await asyncio.to_thread(
+                push_artifacts.read_verified_manifest, path, record["sha256"]
+            )
         except ValueError:
             raise aiohttp_web.HTTPNotFound()
-        manifest = await asyncio.to_thread(push_artifacts.read_verified_manifest, path, record["sha256"])
+        except OSError as error:
+            raise self._artifact_read_failed(record, error)
         if manifest is None:
             raise aiohttp_web.HTTPNotFound()
-        return await stream_file(
+        response = await stream_file(
             request,
             manifest,
             len(manifest),
@@ -935,6 +949,9 @@ class PushRuntime:
             cache_control="no-store",
             content_type="application/json; charset=utf-8",
         )
+        if request.method == "GET" and response.status == 200:
+            self.leases.manifest_ready(token)
+        return response
 
     @staticmethod
     def _registered_capabilities(payload: dict[str, Any]) -> frozenset[str]:

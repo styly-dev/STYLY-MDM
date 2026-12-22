@@ -146,6 +146,7 @@ def test_revoked_lease_releases_only_its_own_waiter(monkeypatch):
         scheduler = object.__new__(PushScheduler)
         scheduler.leases = leases
         scheduler.reconciliation_timeout = 1800.0
+        scheduler.sessions = lambda: {"D1": object()}
         scheduler.transfer_registry = TransferRegistry(leases.revoke_now)
         future = asyncio.get_running_loop().create_future()
         scheduler.transfer_registry.register(key, future)
@@ -181,10 +182,104 @@ async def test_manifest_preparation_requires_acceptance_or_first_get(monkeypatch
     clock.now = 20
     assert await leases.claim("artifact", requested.token, asyncio.current_task(), object()) == "claimed"
 
+    def remaining(lease, seconds, *, connected=True):
+        clock.now = seconds
+        return leases.idle_seconds_remaining(lease, 1800, connected=connected)
+
+    assert remaining(silent, 60) == 0
+    # A connected headset may prepare until the cap that starts at its first evidence.
+    assert remaining(accepted, 1809) == 1
+    assert remaining(requested, 1819) == 1
+    assert remaining(accepted, 1810) == 0
+    # Blob progress keeps a disconnected headset's transfer alive.
+    clock.now = 1819
+    leases.progress(requested.token, 1)
+    assert remaining(requested, 1819 + 59, connected=False) == 1
+    leases.progress(requested.token, 1)
+    assert remaining(requested, 1819 + 59 + 60, connected=False) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manifest_job,remaining", [(True, 0), (False, 50)])
+async def test_late_get_does_not_extend_offline_preparation(monkeypatch, manifest_job, remaining):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(push_transfer_leases, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    leases = PushTransferLeases()
+    lease = leases.issue(TransferKey("push", "D1", "job", 1), "artifact", wait_for_manifest=manifest_job)
+    leases.accept(lease.key, lease.token)
+    clock.now = 50
+    assert await leases.claim("artifact", lease.token, asyncio.current_task(), object()) == "claimed"
     clock.now = 60
-    assert leases.idle_seconds_remaining(silent, 1800) == 0
-    assert leases.idle_seconds_remaining(accepted, 1800) == 1800 - 50
-    assert leases.idle_seconds_remaining(requested, 1800) == 1800 - 40
+    assert leases.idle_seconds_remaining(lease, 1800, connected=False) == remaining
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reconnects", [False, True])
+async def test_offline_manifest_preparation_releases_its_slot_after_the_idle_window(
+    tmp_path, monkeypatch, reconnects,
+):
+    from push_test_helpers import claimed_job_context, dispatch_scheduler
+    from styly_mdm.push_scheduler import LiveSession
+
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(push_transfer_leases, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(push_scheduler, "_TRANSFER_IDLE_POLL_INTERVAL", 0.005)
+    async with claimed_job_context(tmp_path) as (manager, capabilities, snapshot, claimed):
+        leases = PushTransferLeases()
+        slots = asyncio.Semaphore(1)
+        sessions = {}
+        scheduler = dispatch_scheduler(
+            manager, TransferRegistry(leases.revoke_now), leases, sessions, slots,
+        )
+        scheduler.reconciliation_timeout = 1800.0
+        key = TransferKey("push", "D1", snapshot["job_id"], 1)
+
+        class Ws:
+            async def send_str(self, text):
+                scheduler.command_response(
+                    job_id=key.job_id, device_id="D1", attempt=1, outcome="accepted", payload={},
+                )
+
+        session = LiveSession(
+            "D1", "session", Ws(), capabilities, "process", asyncio.Lock(), "http://localhost",
+        )
+        sessions["D1"] = session
+        dispatch = asyncio.create_task(scheduler._dispatch_assignment_inner(claimed))
+
+        async def lease_when(condition):
+            async def poll():
+                while not (lease := leases._by_key.get(key)) or not condition(lease):
+                    await asyncio.sleep(0.005)
+            await asyncio.wait_for(poll(), 2)
+
+        async def advance(seconds):
+            clock.now = seconds
+            await asyncio.sleep(0.05)
+
+        try:
+            await lease_when(lambda lease: lease.accepted)
+            clock.now = 100
+            await lease_when(lambda lease: lease.last_progress == 100)
+            assert slots.locked(), "a connected headset may keep preparing"
+
+            del sessions["D1"]
+            await advance(159)
+            assert slots.locked()
+            if reconnects:
+                sessions["D1"] = session
+                await lease_when(lambda lease: lease.last_progress == 159)
+                await advance(1799)
+                assert slots.locked(), "reconnecting restores the original window"
+                clock.now = 1800
+            else:
+                clock.now = 160
+            await asyncio.wait_for(dispatch, 2)
+            assert not slots.locked()
+            assert leases.token(key) is None
+            assert (await manager.assignment(key.job_id, "D1"))["state"] == "reconciling"
+        finally:
+            dispatch.cancel()
+            await asyncio.gather(dispatch, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -196,6 +291,7 @@ async def test_acceptance_and_first_get_have_separate_bounded_windows(monkeypatc
     scheduler = object.__new__(PushScheduler)
     scheduler.leases = leases
     scheduler.reconciliation_timeout = 1800.0
+    scheduler.sessions = lambda: {"D1": object()}
     clock.now = 50
     leases.accept(lease.key, lease.token)
     clock.now = 109

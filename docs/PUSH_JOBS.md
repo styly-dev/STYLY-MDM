@@ -62,7 +62,7 @@ The immutable UTF-8 manifest has the form
 Each entry describes the next `size` bytes in the data file. Zero-length files occupy no stream
 bytes. The server rejects path conflicts before reading the conflicting file. It also rejects
 paths that would exceed 4,096 UTF-8 bytes or 128 components even after removing the picked
-folder. Once all names are known, it strips a shared root if present and checks the final
+folder, and any file or folder name over 255 UTF-8 bytes, which the headset cannot store. Once all names are known, it strips a shared root if present and checks the final
 paths before publication. A path that depends on root stripping can therefore fail at the
 end of an upload with multiple roots.
 
@@ -73,8 +73,11 @@ a maximum of 100,000 entries. Size and count errors report the measured value an
 
 Manifest dispatch adds `artifact_format: "push_manifest_v1"`, `manifest_url` and `manifest_sha256`.
 For each manifest GET the server reads the file once, checks its size and SHA-256, and
-serves the verified bytes from memory. An unreadable, oversized or mismatched manifest
-returns `404`. Startup recovery and Retry enforce the same 16 MiB read limit and hash check.
+serves the verified bytes from memory. A missing, oversized or mismatched manifest
+returns `404`. Any other error while opening the manifest or checking the data file returns
+`503`, so the headset retries instead of ending the job. A data read error after the response
+has started closes the connection, and the headset requests the remaining range. Startup recovery and Retry enforce the same
+16 MiB read limit and hash check. A read error there does not count as a missing artifact.
 The headset checks the exact manifest bytes against the dispatch hash. The data URL carries the
 existing assignment lease and serves open-ended byte ranges. Its strong ETag is the quoted
 manifest hash. Data responses pass the same status, ETag, `Content-Range` and `Content-Length`
@@ -261,7 +264,8 @@ Response handling is fail-closed:
 - If the client cannot clear stale work, read a staged or placed file for hashing
   on Resume, or write or sync a local file, it reports `storage_write_failed`
   without retrying the network request. A positive validated offset allows manual
-  Resume. Otherwise the attempt fails.
+  Resume. So does a temporary error reading the local resume records or file attributes,
+  even though the reported offset is then `0`. Otherwise the attempt fails.
 
 The client deadline measures bytes received and saved on the device. The server
 measures bytes successfully written to the HTTP response. These clocks can differ
@@ -271,7 +275,10 @@ If neither acceptance nor a GET arrives within 60 seconds of lease issuance, the
 server revokes the lease and releases the slot. For manifest jobs, acceptance starts
 the preparation window for local staging checks and the first full manifest GET
 (`MDM_PUSH_RECONCILIATION_TIMEOUT`, 1,800 seconds by default). If the GET arrives
-first, its start time applies until acceptance arrives. A successful full GET starts
+first, its start time applies until acceptance arrives. If the device's WebSocket stays
+closed for 60 seconds during preparation, the server revokes the lease and releases the
+slot, and the job needs a manual Resume. Reconnecting sooner restores what is left of
+the original window. A successful full GET starts
 the 60-second data idle timer. Fetching the manifest again does not reset it. Each
 successful data write starts or resets that timer, even if the first write races
 the end of the manifest request.
@@ -861,7 +868,7 @@ An exact terminal result from the current owner settles any dispatched active ph
 | `MDM_PUSH_RECENT_JOB_DAYS` | `30` | Recent terminal metadata window |
 | `MDM_ADMIN_SEND_TIMEOUT` | `5` | Per-browser WebSocket send timeout in seconds |
 
-`MDM_MAX_CONCURRENT_TRANSFERS` controls the shared network resource. `MDM_TRANSFER_TIMEOUT` (default 600 seconds) remains the timeout for APK installation. Push holds a slot during manifest preparation. After preparation, 60 seconds without a successful data write triggers URL revocation and handler shutdown before the slot is released. Healthy transfers can run beyond 600 seconds.
+`MDM_MAX_CONCURRENT_TRANSFERS` controls the shared network resource. `MDM_TRANSFER_TIMEOUT` (default 600 seconds) remains the timeout for APK installation. Push holds a slot during manifest preparation, unless the device stays disconnected for 60 seconds. After preparation, 60 seconds without a successful data write triggers URL revocation and handler shutdown before the slot is released. Healthy transfers can run beyond 600 seconds.
 
 ## Deliberate file-layout differences from the proposal
 
@@ -904,6 +911,9 @@ sequenceDiagram
     alt Retained ZIP already verified locally
         D->>D: reuse local partial; skip HTTP
         Note over S,D: Exact Resume authorization and dispatch slot still required
+    else Manifest placement already started, or no data left to receive
+        D->>D: skip the data GET
+        Note over D: Placement Resume rehashes staged and placed files while validating
     else Network transfer required
         D->>S: HTTP Range + If-Match + identity encoding + lease token
         opt No successful HTTP writes for 60 seconds

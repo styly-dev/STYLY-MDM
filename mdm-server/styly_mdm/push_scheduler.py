@@ -407,7 +407,7 @@ class PushScheduler:
         while not future.done():
             if not self.leases.is_current(lease):
                 return True
-            remaining = self.leases.idle_seconds_remaining(lease, self.reconciliation_timeout)
+            remaining = self._idle_seconds_remaining(lease)
             if remaining <= 0:
                 return True
             timeout = min(remaining, _TRANSFER_IDLE_POLL_INTERVAL)
@@ -417,8 +417,13 @@ class PushScheduler:
                 continue
         return False
 
+    def _idle_seconds_remaining(self, lease: PushTransferLease) -> float:
+        return self.leases.idle_seconds_remaining(
+            lease, self.reconciliation_timeout, connected=lease.key.device_id in self.sessions(),
+        )
+
     def _transfer_is_stalled(self, lease: PushTransferLease) -> bool:
-        return self.leases.idle_seconds_remaining(lease, self.reconciliation_timeout) <= 0
+        return self._idle_seconds_remaining(lease) <= 0
 
     async def _expire_stalled_transfer(
         self,

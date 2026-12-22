@@ -1,8 +1,10 @@
 """Narrow recovery of still-owned reconciliation timeouts, never arbitrary history."""
 
 import asyncio
+import errno
 import json
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -218,6 +220,28 @@ async def test_late_recovery_requires_retained_canonical_complete_bytes(manager,
     before = await manager.get_snapshot(job["job_id"])
     assert (await recover(manager, None if condition == "no_root" else root, report))[0] == "rejected"
     assert await manager.get_snapshot(job["job_id"]) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["resume", "retry"])
+async def test_temporary_read_error_does_not_reject_recovery(manager, tmp_path, monkeypatch, action):
+    job, report = await interrupted(manager, tmp_path)
+    original = Path.open
+
+    def busy(self, *args, **kwargs):
+        if self.name == "manifest.json":
+            raise OSError(errno.EIO, "Input/output error")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", busy)
+    if action == "resume":
+        assert (await recover(manager, tmp_path, report))[0] == "requeued"
+    else:
+        created, retry = await manager.retry_failed(
+            job["job_id"], str(uuid.uuid4()), artifact_root=tmp_path,
+            target_devices=["D1"], online_devices=["D1"],
+        )
+        assert created and retry["artifact"] == job["artifact"]
 
 
 @pytest.mark.asyncio

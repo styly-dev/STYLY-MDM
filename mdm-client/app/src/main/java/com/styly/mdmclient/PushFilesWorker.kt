@@ -185,10 +185,21 @@ class PushFilesWorker internal constructor(
      * to this exact authorization. This is intentionally metadata-only: the final
      * SHA-256 remains a worker-thread validation before extraction or apply.
      */
-    internal fun validatedResumeOffset(command: PushProtocol.Command): Long {
+    internal fun validatedResumeOffset(command: PushProtocol.Command): Long =
+        try { readResumeOffset(command) } catch (_: PushWorkerException) { 0L }
+
+    /** An unreadable resume record may still describe staged files, so it counts as resumable. */
+    private fun mayResume(command: PushProtocol.Command): Boolean =
+        try {
+            readResumeOffset(command) > 0L
+        } catch (error: PushWorkerException) {
+            error.recovery == PushFailureRecovery.AwaitOperatorResume
+        }
+
+    private fun readResumeOffset(command: PushProtocol.Command): Long {
         val expected = resumeMetadataOf(command) ?: return 0L
         val work = attemptDirectoryProvider(command)
-        if (readMetadata(File(work, "metadata.json")) != expected) return 0L
+        if (readResumeState { readMetadata(File(work, "metadata.json")) } != expected) return 0L
         if (command.artifactFormat == PushProtocol.CAP_PUSH_MANIFEST_V1) {
             return manifestReceiver.validatedResumeOffset(command, work)
         }
@@ -344,7 +355,7 @@ class PushFilesWorker internal constructor(
         if (!work.exists() && !work.mkdirs()) {
             throw PushWorkerException("download_failed", "could not create resumable work directory")
         }
-        if (readMetadata(File(work, "metadata.json")) != expected) {
+        if (readResumeState { readMetadata(File(work, "metadata.json")) } != expected) {
             storageWrite {
                 val entries = work.listFiles() ?: throw IOException("Could not inspect stale Push/Sync work")
                 entries.forEach(::deleteOwnedTree)
@@ -353,10 +364,13 @@ class PushFilesWorker internal constructor(
         }
     }
 
+    /** Returns null for missing or invalid metadata. A read error propagates. */
     private fun readMetadata(file: File): ResumeMetadata? {
-        if (Files.isSymbolicLink(file.toPath()) || !file.isFile || file.length() > 64 * 1024L) return null
+        val attributes = readAttributesOrNull(file) ?: return null
+        if (!attributes.isRegularFile || attributes.size() > 64 * 1024L) return null
+        val text = file.readText(Charsets.UTF_8)
         return try {
-            val json = org.json.JSONObject(file.readText(Charsets.UTF_8))
+            val json = org.json.JSONObject(text)
             val etag = json.getString("artifact_etag")
             if (!PushProtocol.isStrongEtag(etag)) return null
             val format = if (json.has("artifact_format")) json.getString("artifact_format") else null
@@ -461,7 +475,9 @@ class PushFilesWorker internal constructor(
                 retainPartial = true,
                 recovery = PushFailureRecovery.AwaitOperatorResume,
             )
-            "storage_write_failed" -> if (validatedResumeOffset(command) > 0L) {
+            "storage_write_failed" -> if (
+                failure.recovery == PushFailureRecovery.AwaitOperatorResume || mayResume(command)
+            ) {
                 FailurePolicy(
                     interruptionReason = "storage_write_failed",
                     retainPartial = true,

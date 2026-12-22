@@ -1,26 +1,30 @@
 """Focused contract tests for the manifest-stream server path."""
 
+import asyncio
+import errno
 import hashlib
 import json
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from styly_mdm import push_artifacts
 from styly_mdm.push_artifacts import ArtifactStore
 from styly_mdm.push_job_manager import PushJobManager
 from styly_mdm.push_job_store import PushJobStore, now_ms
 from styly_mdm.push_runtime import PushRuntime, _ManifestUploadPaths
 from styly_mdm.push_jobs import PushJobError
-from styly_mdm.push_jobs import DeviceState, ProgressEvent, ProtocolMode, canonicalize_create_request
+from styly_mdm.push_jobs import DeviceState, ProgressEvent
 from styly_mdm.push_scheduler import PushScheduler
 from styly_mdm.push_transfer_leases import PushTransferLeases
 from styly_mdm.transfer_registry import TransferKey
-from push_test_helpers import CAPS, downloading_job, manager, publish_manifest, ready_job, session_runtime_for
+from push_test_helpers import downloading_job, manager, ready_job, session_runtime_for
 
 
 @asynccontextmanager
@@ -79,7 +83,7 @@ async def test_manifest_and_blob_share_authenticated_manifest_etag(manifest_arti
     runtime, artifact_id, digest, manifest, blob = manifest_artifact
     key = TransferKey("push", "D1", "job", 1)
     lease = runtime.leases.issue(key, artifact_id, wait_for_manifest=True)
-    assert not lease.manifest_ready
+    assert lease.preparing
 
     async with _server_for(runtime) as server, aiohttp.ClientSession() as client:
         manifest_url = server.make_url(
@@ -162,7 +166,72 @@ async def test_manifest_read_limit_preconditions_and_ranges_preserve_lease_state
         assert response.headers["Content-Range"] == f"bytes 1-{len(manifest) - 1}/{len(manifest)}"
         assert response.headers["Cache-Control"] == "no-store"
         assert await response.read() == manifest[1:]
-    assert not lease.manifest_ready
+    assert lease.preparing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route,file_name,method", [
+    ("/manifest", "manifest.json", "open"),
+    ("", "data", "stat"),
+])
+async def test_temporary_read_error_asks_the_headset_to_retry(
+    manifest_artifact, monkeypatch, route, file_name, method,
+):
+    runtime, artifact_id, _digest, manifest, blob = manifest_artifact
+    lease = runtime.leases.issue(TransferKey("push", "D1", "job", 1), artifact_id, wait_for_manifest=True)
+    original = getattr(Path, method)
+    failing = True
+
+    def fail_while_busy(self, *args, **kwargs):
+        if failing and self.name == file_name:
+            raise OSError(errno.EIO, "Input/output error")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, fail_while_busy)
+    async with _server_for(runtime) as server, aiohttp.ClientSession() as client:
+        url = server.make_url(f"/artifacts/{artifact_id}{route}?lease={lease.token}")
+        response = await client.get(url)
+        assert response.status == 503
+        await response.read()
+        assert lease.preparing
+
+        failing = False
+        response = await client.get(url)
+        assert response.status == 200
+        assert await response.read() == (manifest if route else blob)
+
+        (runtime.artifacts.artifact_root / artifact_id / file_name).unlink()
+        response = await client.get(url)
+        assert response.status == 404
+        await response.read()
+
+
+@pytest.mark.asyncio
+async def test_startup_keeps_a_job_whose_manifest_cannot_be_read_yet(tmp_path, monkeypatch):
+    store = PushJobStore(tmp_path / "jobs.sqlite3")
+    try:
+        jobs = PushJobManager(store)
+        root = tmp_path
+        job = await ready_job(store, jobs)
+        manifest_path = root / job["artifact"]["artifact_id"] / "manifest.json"
+        original = Path.open
+
+        def too_many_open_files(self, *args, **kwargs):
+            if self.name == "manifest.json":
+                raise OSError(errno.EMFILE, "Too many open files")
+            return original(self, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "open", too_many_open_files)
+            assert jobs.reconcile_missing_artifacts_sync(root) == []
+        assert (await store.get_snapshot(job["job_id"]))["state"] == "ready"
+
+        manifest_path.unlink()
+        manifest_path.mkdir()  # A wrong file type is not a temporary failure.
+        (failed,) = jobs.reconcile_missing_artifacts_sync(root)
+        assert failed["state"] == "failed"
+    finally:
+        store.close()
 
 
 @pytest.mark.asyncio
@@ -195,13 +264,14 @@ async def test_manifest_lease_has_bounded_preparation_and_nonrenewable_ready_sig
     scheduler = object.__new__(PushScheduler)
     scheduler.leases = runtime.leases
     scheduler.reconciliation_timeout = 1800.0
+    scheduler.sessions = lambda: {"D1": object()}
 
-    lease.accepted_at -= 61.0
+    lease.preparation_started -= 61.0
     assert not scheduler._transfer_is_stalled(lease)
-    lease.accepted_at -= 1801.0
+    lease.preparation_started -= 1801.0
     assert scheduler._transfer_is_stalled(lease)
-    lease.accepted_at = time.monotonic()
-    manifest_request_ready_at = lease.accepted_at
+    lease.preparation_started = time.monotonic()
+    manifest_request_ready_at = lease.preparation_started
 
     async with _server_for(runtime) as server, aiohttp.ClientSession() as client:
         url = server.make_url(f"/artifacts/{artifact_id}/manifest?lease={lease.token}")
@@ -209,7 +279,7 @@ async def test_manifest_lease_has_bounded_preparation_and_nonrenewable_ready_sig
         assert response.status == 200
         assert await response.read() == manifest
     # Closing the test server waits for the handler to finish publishing readiness.
-    assert lease.manifest_ready
+    assert not lease.preparing
     ready_at = lease.last_progress
     assert ready_at >= manifest_request_ready_at
 
@@ -233,6 +303,25 @@ async def test_manifest_lease_has_bounded_preparation_and_nonrenewable_ready_sig
         lease.last_progress -= 59.0
         runtime.leases.progress(lease.token, 1024)
         assert not scheduler._transfer_is_stalled(lease)
+
+
+@pytest.mark.asyncio
+async def test_data_file_that_ends_early_closes_the_connection(manifest_artifact, monkeypatch):
+    runtime, artifact_id, _digest, _manifest, blob = manifest_artifact
+    lease = runtime.leases.issue(TransferKey("push", "D1", "job", 1), artifact_id)
+    original = push_artifacts.is_file_of_size
+
+    def truncate_after_check(path, size):
+        available = original(path, size)
+        path.write_bytes(blob[:-1])
+        return available
+
+    monkeypatch.setattr(push_artifacts, "is_file_of_size", truncate_after_check)
+    async with _server_for(runtime) as server, aiohttp.ClientSession() as client:
+        response = await client.get(server.make_url(f"/artifacts/{artifact_id}?lease={lease.token}"))
+        assert response.status == 200
+        with pytest.raises(aiohttp.ClientPayloadError):
+            await asyncio.wait_for(response.read(), 5)
 
 
 def test_push_command_keeps_legacy_zip_and_manifest_wire_contract():
@@ -360,41 +449,11 @@ def test_only_cleanup_accepts_a_link_to_another_artifact(tmp_path):
     assert (target / "data").read_text() == "keep"
 
 
-async def _downloading_manifest_job(manager, tmp_path):
-    store = manager.store
-    request = canonicalize_create_request({
-        "client_request_id": str(uuid.uuid4()),
-        "target_devices": ["D1"],
-        "mode": "push",
-        "dest_path": "/sdcard/STYLY/content",
-        "source": {
-            "display_name": "payload",
-            "declared_file_count": 1,
-            "declared_total_bytes": 4,
-        },
-    })
-    _, created = await store.create_job(
-        request, {"D1": (ProtocolMode.JOB_V1, CAPS)}, 60_000
-    )
-    data = b"data"
-    snapshot = await publish_manifest(
-        store, created["job_id"], data, root=tmp_path / "push-artifacts", filename="payload.bin",
-    )
-    assert snapshot["actual_file_count"] == 1
-    assert snapshot["actual_total_bytes"] == len(data)
-
-    await store.enable_dispatch(created["job_id"])
-    await manager.claim_next(["D1"])
-    await manager.prepare_dispatch(created["job_id"], "D1", accept_deadline=1)
-    accepted = await manager.record_progress(created["job_id"], "D1", ProgressEvent.ACCEPTED)
-    return accepted.snapshot
-
-
 @pytest.mark.asyncio
 async def test_manifest_artifact_can_recover_after_late_reconciliation_timeout(
     manager, tmp_path
 ):
-    created = await _downloading_manifest_job(manager, tmp_path)
+    created = await downloading_job(manager.store, manager)
     await manager.mark_reconciling(
         created["job_id"], "D1", expected={DeviceState.DOWNLOADING},
         reason="device_disconnect", deadline=1,
@@ -410,9 +469,9 @@ async def test_manifest_artifact_can_recover_after_late_reconciliation_timeout(
         attempt=1,
         artifact_id=created["artifact"]["artifact_id"],
         dispatch_revision=current["devices"]["D1"]["dispatch_revision"],
-        validated_offset=2,
+        validated_offset=1,
         reason="download_interrupted",
-        artifact_root=tmp_path / "push-artifacts",
+        artifact_root=tmp_path,
     )
     assert result == "requeued"
     assert snapshots[0]["devices"]["D1"]["state"] == "queued"
@@ -439,8 +498,8 @@ async def _advance_to_phase(runtime, job, phase):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["validating", "applying"])
-async def test_manifest_storage_failure_after_download_waits_for_manual_resume(manager, tmp_path, phase):
-    job = await _downloading_manifest_job(manager, tmp_path)
+async def test_manifest_storage_failure_after_download_waits_for_manual_resume(manager, phase):
+    job = await downloading_job(manager.store, manager)
     runtime, session = session_runtime_for(manager)
     report = await _advance_to_phase(runtime, job, phase)
     await runtime._handle_reconcile_report(session, "D1", report)
@@ -481,11 +540,8 @@ async def test_manifest_storage_failure_after_download_waits_for_manual_resume(m
     (False, {"artifact_id": "unrelated"}),
     (False, {"validated_offset": 5}),
 ])
-async def test_post_download_resume_rejects_other_reports(manager, tmp_path, phase, legacy_zip, overrides):
-    if legacy_zip:
-        job = await downloading_job(manager.store, manager, legacy_zip=True)
-    else:
-        job = await _downloading_manifest_job(manager, tmp_path)
+async def test_post_download_resume_rejects_other_reports(manager, phase, legacy_zip, overrides):
+    job = await downloading_job(manager.store, manager, legacy_zip=legacy_zip)
     runtime, session = session_runtime_for(manager)
     report = await _advance_to_phase(runtime, job, phase)
     before = await manager.get_snapshot(job["job_id"])

@@ -76,6 +76,7 @@ async def _server_session():
     (["push_job_id_v1", "push_resume_v1", "push_manifest_v1"], True, None),
     (["push_job_id_v1", "push_resume_v1"], False, "Show A"),
     (["push_job_id_v1"], False, None),
+    (["push_job_id_v1", "push_manifest_v1"], False, None),
 ])
 async def test_all_selected_devices_must_support_manifest_before_upload(capabilities, accepted, label):
     async with _server_session() as (test_server, session):
@@ -96,6 +97,8 @@ async def test_all_selected_devices_must_support_manifest_before_upload(capabili
             else:
                 assert response.status == 422
                 assert body["error"] == (
+                    f"target does not support push_resume_v1: {device_id}"
+                    if "push_manifest_v1" in capabilities else
                     f"Update the MDM client on {label or device_id}, then try Push/Sync again."
                 )
                 assert "upload_url" not in body

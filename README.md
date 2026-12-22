@@ -105,7 +105,7 @@ The **data directory** holds everything the server persists: uploaded APKs (`apk
 
 **Transfer throttling** queues APK installs, file pushes, and folder syncs in a shared server-wide pool sized by `--max-concurrent-transfers`. The server accepts APK uploads up to 4 GiB and defaults to 2 GiB of source files per Push/Sync job. An APK download slot is released when the device reports completion or when `MDM_TRANSFER_TIMEOUT` expires.
 
-Push/Sync releases the slot after 60 seconds if the device neither accepts the job nor starts a GET. Once either happens, manifest jobs have up to 1,800 seconds by default (`MDM_PUSH_RECONCILIATION_TIMEOUT`) for local checks and the first full manifest download. After that, 60 seconds without a successful data write ends the [transfer lease](docs/PUSH_JOBS.md#resumable-artifact-transfer).
+Push/Sync releases the slot after 60 seconds if the device neither accepts the job nor starts a GET. Once either happens, manifest jobs have up to 1,800 seconds by default (`MDM_PUSH_RECONCILIATION_TIMEOUT`) for local checks and the first full manifest download, as long as the device does not stay disconnected for 60 seconds. After that, 60 seconds without a successful data write ends the [transfer lease](docs/PUSH_JOBS.md#resumable-artifact-transfer).
 
 > **Only one server per discovery port.** Devices connect to whichever server answers discovery first, so two servers sharing a discovery port would split them nondeterministically. To prevent that, the server broadcasts a probe on startup and exits if another STYLY-MDM server answers:
 >

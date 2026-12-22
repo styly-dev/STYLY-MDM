@@ -226,10 +226,10 @@ async def test_job_upload_preserves_folder_order_without_os_metadata(tmp_path):
     async with _push_client(tmp_path) as (client, device_id):
         job = await _create_job(client, device_id)
         response = await _upload(client, job, [
-            ("myfolder/a.txt", b"AAA"),
+            ("myfolder/sub/b.txt", b"BBBBB"),
             ("myfolder/.DS_Store", b"junk"),
             ("myfolder/percent%2Fname.txt", b"literal"),
-            ("myfolder/sub/b.txt", b"BBBBB"),
+            ("myfolder/a.txt", b"AAA"),
         ])
 
         assert response.status == 200
@@ -240,14 +240,17 @@ async def test_job_upload_preserves_folder_order_without_os_metadata(tmp_path):
         runtime = client.server.app["push_runtime"]
         artifact = await runtime.store.artifact_record(snapshot["artifact"]["artifact_id"])
         manifest = json.loads(runtime.artifacts.manifest_path_for_record(artifact).read_bytes())
-        assert [entry["path"] for entry in manifest["files"]] == [
-            "a.txt", "percent%2Fname.txt", "sub/b.txt",
+        assert manifest["files"] == [
+            {"path": path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            for path, data in [
+                ("sub/b.txt", b"BBBBB"), ("percent%2Fname.txt", b"literal"), ("a.txt", b"AAA"),
+            ]
         ]
-        assert runtime.artifacts.path_for_record(artifact).read_bytes() == b"AAAliteralBBBBB"
+        assert runtime.artifacts.path_for_record(artifact).read_bytes() == b"BBBBBliteralAAA"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("limit_path", ["/".join(["a"] * 128), "é" * 2048], ids=["depth", "bytes"])
+@pytest.mark.parametrize("limit_path", ["/".join(["a"] * 128), "/".join(["é" * 127] * 16) + "/" + "a" * 16], ids=["depth", "bytes"])
 async def test_manifest_path_limits_apply_after_stripping_the_picked_folder(tmp_path, limit_path):
     async with _push_client(tmp_path) as (client, device_id):
         runtime = client.server.app["push_runtime"]
@@ -266,6 +269,20 @@ async def test_manifest_path_limits_apply_after_stripping_the_picked_folder(tmp_
                 snapshot = await runtime.store.get_snapshot(job["job_id"])
                 assert snapshot["state"] == "failed"
                 assert snapshot["artifact"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,status", [
+    ("映" * 85, 200), ("映" * 85 + "a", 422), ("映" * 85 + "/f", 200), ("映" * 85 + "a/f", 422),
+])
+async def test_upload_rejects_a_name_that_headset_storage_cannot_hold(tmp_path, name, status):
+    async with _push_client(tmp_path) as (client, device_id):
+        job = await _create_job(client, device_id)
+        response = await _upload(client, job, [("picked/" + name, b"x"), ("picked/ok", b"x")])
+        result = await response.json()
+        assert response.status == status, result
+        if status == 422:
+            assert "longer than 255 UTF-8 bytes" in result["error"]
 
 
 @pytest.mark.asyncio
