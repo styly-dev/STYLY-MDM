@@ -7,55 +7,156 @@ Issue #91 introduces a server-owned job model for **Push Files** and **Sync Fold
 A browser creates a job before uploading bytes:
 
 1. `POST /api/push-jobs` allocates an opaque UUIDv4 `job_id` and atomically records the target snapshot in `DATA_DIR/push_jobs.sqlite3`.
-2. `POST /api/push-jobs/{job_id}/upload` writes into `push-work/{job_id}`, packages the upload, fsyncs it, and publishes an immutable `push-artifacts/{artifact_id}.zip`.
+2. `POST /api/push-jobs/{job_id}/upload` appends accepted multipart entries to one uncompressed data file in upload order. Publishing the file and its manifest moves the job directly from `uploading` to `ready`.
 3. Admin WebSocket `PUSH_FILES {job_id}` enables dispatch. Destination, mode, targets, and artifact data are read from SQLite rather than trusted from a second browser message.
 
 `client_request_id` makes job creation idempotent. The server looks up an existing request **before** live-target preflight, so loss of the first response followed by a device disconnect still returns the original job. The canonical fingerprint sorts targets, normalizes the shared-storage destination, and hashes stable JSON. Reusing an ID with different canonical data returns `409 Conflict`.
 
-Issue #94 upgrades the released Issue #91 `push_jobs.sqlite3` schema directly
-from version 1 to version 3. It adds an immutable per-device dispatch revision,
-nullable `cancel_requested_at`, and an indexed `retry_of_job_id` link from a
-Retry job to its original job, without discarding existing jobs.
-The upgrade runs in one transaction. Before it starts, the server writes a
-consistent copy of the old database to `push_jobs.sqlite3.v1.bak` in the same
-data directory (SQLite backup API, written to a temporary file and then renamed).
-The Issue #91 server rejects any schema version other than 1 at startup, so
-rollback means stopping the server and replacing `push_jobs.sqlite3` with that
-backup (and removing any `-wal`/`-shm` files). Jobs created after the upgrade are
-not in the backup. Schema 2 was never released.
+The server upgrades Push database schemas 1 and 3 to schema 4 in one transaction.
+The new artifact-format column identifies previously published artifacts as ZIP.
+The upgrade preserves job IDs, immutable dispatch revisions and Retry links.
+The automatic backup covers only the database (`push_jobs.sqlite3.v1.bak` or
+`push_jobs.sqlite3.v3.bak` in the data directory). To preserve artifact files too,
+stop the server and copy the entire data directory before upgrading.
+
+**Rollback** discards jobs and changes made after the backup. Older servers cannot open schema 4.
+
+1. Stop the server. Move `push_jobs.sqlite3` and any `push_jobs.sqlite3-wal` and
+   `push_jobs.sqlite3-shm` files together out of the data directory.
+2. Copy the matching pre-upgrade `.bak` file to `push_jobs.sqlite3`. Restore any
+   missing ZIPs in `push-artifacts/` from your pre-upgrade copy.
+3. Start the older server. It ignores the `push-artifacts/<uuid>/` directories created
+   by schema 4. You can remove those directories once rollback is confirmed.
+
+Client rollback has a separate compatibility boundary. A pre-manifest APK can read
+durable Push state only when its active command and retained receipts use a format
+it understands. If a manifest-format command remains in `files/push-jobs/state.json`,
+the older APK preserves the state as unavailable and withholds Push capabilities.
+Reinstall a compatible manifest-capable client over the existing app, keeping its
+data. After it reconnects, verify that `push_state.status` is `available` and
+resolve any interrupted jobs. Do not clear app data or delete the state file.
+
+Before installing a pre-manifest APK, confirm that no manifest command remains
+in `active`, `pending_results` or `completed_receipts` and that the server has
+no unsettled manifest assignment for this device. A successful job can still
+have a retained receipt. The new server requires a manifest-capable client
+for all Push and Sync jobs, including retained ZIPs.
+
+## Manifest and data file
+
+New Push Files and Sync Folder jobs require the `push_manifest_v1` capability on every target.
+When the server creates a job, it checks the registered capabilities of each target.
+If a target needs a client update, job creation returns an update-required error
+before upload begins. The error identifies the first target that needs an update.
+The browser's selection, relative paths and destination semantics are the same for
+a single file, several files and a picked folder.
+
+During upload, the server writes `DATA_DIR/push-work/{job_id}/artifact.part`.
+Publication moves the data into
+`DATA_DIR/push-artifacts/{artifact_id}/data` and stores `manifest.json` beside
+it. Previously published ZIP artifacts remain files at
+`DATA_DIR/push-artifacts/{artifact_id}.zip`.
+
+The immutable UTF-8 manifest has the form
+`{"version":1,"files":[{"path":"media/a.mp4","size":123,"sha256":"<64 hex digits>"}]}`.
+Each entry describes the next `size` bytes in the data file. Zero-length files occupy no stream
+bytes. The server rejects path conflicts before reading the conflicting file. It also rejects
+paths that would exceed 4,096 UTF-8 bytes or 128 components even after removing the picked
+folder, and any file or folder name over 255 UTF-8 bytes, which the headset cannot store. Once all names are known, it strips a shared root if present and checks the final
+paths before publication. A path that depends on root stripping can therefore fail at the
+end of an upload with multiple roots.
+
+The server limits the total uploaded content to 2 GiB and 5,000 files by default. Set
+`MDM_PUSH_MANIFEST_MAX_BYTES` and `MDM_PUSH_MANIFEST_MAX_ENTRIES` to exercise larger transfers.
+The server and device both enforce a fixed 16 MiB limit on the serialized manifest and
+a maximum of 100,000 entries. Size and count errors report the measured value and limit.
+
+Manifest dispatch adds `artifact_format: "push_manifest_v1"`, `manifest_url` and `manifest_sha256`.
+For each manifest GET the server reads the file once, checks its size and SHA-256, and
+serves the verified bytes from memory. A missing, oversized or mismatched manifest
+returns `404`. Any other error while opening the manifest or checking the data file returns
+`503`, so the headset retries instead of ending the job. A data read error after the response
+has started closes the connection, and the headset requests the remaining range. Startup recovery and Retry enforce the same
+16 MiB read limit and hash check. A read error there does not count as a missing artifact.
+The headset checks the exact manifest bytes against the dispatch hash. The data URL carries the
+existing assignment lease and serves open-ended byte ranges. Its strong ETag is the quoted
+manifest hash. Data responses pass the same status, ETag, `Content-Range` and `Content-Length`
+checks as a ZIP download, so a valid range that ends early is continued with another request.
+Push retries HTTP 503 responses within the usual no-progress timeout. Only venue maps
+use the server's queued response to wait for a transfer slot.
+Each file's SHA-256 verifies the data while it is received. The
+`artifact_sha256` field is reserved for previously published ZIPs.
+
+The headset writes into job-owned staging on the destination filesystem. When a download is
+interrupted, registration reports how many consecutive bytes are present by checking file
+types and lengths in manifest order. Resume rejects unexpected paths and symbolic links
+in staging. Recovery depends on whether the receiver saved an apply plan. The device
+keeps each job's state below
+`Download/styly-mdm/.push-tmp/jobs/{job_id}/{attempt}/`. This directory contains
+`metadata.json`, the cached `manifest.json`, the `manifest-apply.json` placement
+checkpoint, and staged files below `staging/{manifest-relative-path}`.
+
+- **Download Resume.** Before requesting the manifest under the new lease, the receiver
+  checks the cached manifest and hashes the staged prefix. It syncs each complete file
+  again because matching bytes alone cannot confirm a previous disk sync succeeded.
+  It continues the partial file's SHA-256 with the incoming bytes and verifies new files
+  as they arrive. It creates and syncs empty files during validation.
+- **Placement Resume.** The receiver fetches the manifest and signals `validating` to
+  release the transfer slot. No data request is needed. It checks each staged file's
+  SHA-256 or, if absent, verifies the destination file instead. It remembers which paths
+  it verified at the destination for this execution only. If the cached manifest is
+  missing, staging must be empty and every destination file must pass verification.
+
+When a verified manifest cache or a saved apply plan exists, an unexpected HTTP status,
+missing or weak ETag, or non-identity encoding on the manifest GET preserves the work
+for manual Resume. A changed strong ETag, SHA-256 mismatch, or HTTP 412 still fails the
+job. HTTP 404 and 410 still report an unavailable artifact.
+
+Before the applying phase is saved, both a fresh execution and a placement Resume
+check every manifest destination path and its ancestors for conflicts. Immediately
+before each atomic rename or acceptance of an already placed file, the receiver checks
+the verified location again for a regular file of the expected size without following
+links. It never substitutes the other location or rereads file contents during
+placement. A missing file, a new staged file for an already placed path, or a type or
+size mismatch stops Sync before pruning. Other apps must leave staged and already
+placed files alone during the operation. A same-size edit after verification can go
+undetected on both fresh and resumed jobs.
+
+An invalid apply plan, a file missing from both locations, or a hash mismatch during
+placement recovery causes a terminal `apply_recovery_failed`. Sync skips pruning.
+Retry can start a new job from the retained artifact.
+
+A directory may contain both versions during placement. After all manifest entries are
+placed, Sync records each destination file's size and non-symlink `fileKey`, plus
+`fileKey` values for manifest directories. Pruning protects entries by file identity,
+regardless of path spelling. The scan must find each protected identity exactly
+once before deletion starts. A missing or ambiguous entry, wrong type or size,
+changed identity, or unavailable `fileKey` fails Sync without pruning.
+Only a fresh destination scan selects files to remove. The reported count covers the files
+removed by the run that finishes the job, so a Sync resumed after an interrupted deletion
+reports fewer deleted files than it removed in total. Empty directories do not count as
+deleted files.
+Per-device Resume, Retry and Cancel still use the job identities described below. Retry reuses
+the original artifact.
 
 ## Resumable artifact transfer
 
-Push Files and venue maps share the HTTP implementation for Range, strong ETags
-and streaming, and the headset downloader for retry, resume and integrity
-verification. Each feature retains its own authorization and completion rules.
-A map is authorized by the configuration assignment, stays in the map library,
-and goes to PICO import after verification. Only Push jobs enter the Push job
-store, extraction, sync and result-acknowledgement lifecycle.
+After a server upgrade, current APKs can receive a previously published ZIP through
+dispatch, Resume or Retry. Those jobs and venue maps retain their single-file download
+and SHA-256 checks. Venue maps remain in the map library and go to PICO import after
+validation.
 
-The server marks the classic directory-offset field as a ZIP64 sentinel when
-its generated ZIP contains ZIP64 end records. This lets Android recognize the
-ZIP64 directory even when Python also writes a representable classic offset.
-The work file is adjusted before it is hashed and published. Existing artifacts
-are never rewritten: if a previously published ZIP fails validation on a device,
-upload the files as a new job; Retry reuses the existing artifact.
-
-Published bytes are immutable for the lifetime of an opaque `artifact_id`. The
-SQLite artifact row stores the unique storage name, exact byte size, SHA-256,
-creation time, and retention state. The SHA-256 is also exposed as a quoted
-strong ETag. Garbage collection leaves a tombstone row, so neither an artifact
-ID nor its `/artifacts/{artifact_id}` URL can be reused after its bytes expire.
-It commits the tombstone first and removes the file afterwards, outside the
-single database worker, so deleting a multi-gigabyte artifact never blocks other
-Push state transitions. A failed removal is logged; later GC runs, including
-after server restart, retry removal of remaining tombstoned files. Their bytes
-remain unavailable for download or job Retry throughout cleanup.
+Published artifacts are immutable. For both Push formats, garbage collection first
+commits a tombstone (`retention_state='deleted'`) in SQLite. The artifact ID and URL
+cannot be reused. Downloads and Retry are blocked even if the bytes remain on disk.
+The server then removes the ZIP file or manifest directory outside the database worker.
+It logs failures and retries cleanup on later GC runs, including after a restart.
 
 Job-v1 commands carry an immutable per-device `revision`, `artifact_id`, absolute
-URL, exact size, SHA-256, and ETag. The aggregate job revision may continue to
+URL, exact size, format-specific checksum and ETag. The aggregate job revision may continue to
 advance; the dispatch revision remains fixed for one `(job_id, device_id,
 attempt)` and is the exact identity used when authorizing a resume. Every Push
-job target must advertise both `push_job_id_v1` and `push_resume_v1`, whatever the
+job target must advertise `push_job_id_v1`, `push_resume_v1` and `push_manifest_v1`, whatever the
 artifact size; there is no non-resumable fallback. Job creation rejects other
 targets, and dispatch rechecks the live session, failing the assignment with
 `capability_changed_before_dispatch` if it no longer qualifies. A device on an
@@ -78,8 +179,8 @@ If a device reconnects with the same live token while its earlier HTTP handler
 is still open, the newer request aborts and replaces that handler. It can then
 continue with a Range request under the same assignment and transfer slot.
 
-The client keeps job-owned state below
-`Downloads/styly-mdm/.push-tmp/jobs/{job_id}/{attempt}/`:
+For retained ZIP jobs the client keeps job-owned state below
+`Download/styly-mdm/.push-tmp/jobs/{job_id}/{attempt}/`:
 
 - `artifact.part` is the only authoritative byte offset;
 - atomically replaced `metadata.json` binds that file to the job, attempt,
@@ -117,7 +218,7 @@ offset, not a completed SHA-256 verification. The server sends unencoded bytes
 without a `Content-Encoding` header; an explicit `Content-Encoding: identity`
 is also accepted as an unencoded response.
 
-All live Push downloads require exact size, SHA-256, and strong ETag metadata.
+Retained ZIP downloads require exact size, whole-file SHA-256, and strong ETag metadata.
 Partial-file deletion is decided in the worker, before terminal state persistence:
 retryable failures, unavailable artifacts, revoked leases, and storage failures
 with a validated prefix retain their bytes. A definitive response identity failure discards
@@ -160,13 +261,30 @@ Response handling is fail-closed:
   Only received artifact bytes reset this monotonic deadline;
   connection establishment and response headers do not. Blocked HTTP operations
   are cancelled when the window expires. Management WebSocket loss alone does not
-  stop a download that is still making progress. Local file write or sync failures
-  never retry the network request: with a validated partial they end the attempt as
-  interrupted for manual Resume; without one they fail with `storage_write_failed`.
+  stop a download that is still making progress.
+- If the client cannot clear stale work, read a staged or placed file for hashing
+  on Resume, or write or sync a local file, it reports `storage_write_failed`
+  without retrying the network request. A positive validated offset allows manual
+  Resume. So does a temporary error reading the local resume records or file attributes,
+  even though the reported offset is then `0`. Otherwise the attempt fails.
 
-The client deadline measures bytes received and saved on the device; the server
+The client deadline measures bytes received and saved on the device. The server
 measures bytes successfully written to the HTTP response. These clocks can differ
-because of buffering. After command acceptance, the server allows 60 seconds for
+because of buffering.
+
+If neither acceptance nor a GET arrives within 60 seconds of lease issuance, the
+server revokes the lease and releases the slot. For manifest jobs, acceptance starts
+the preparation window for local staging checks and the first full manifest GET
+(`MDM_PUSH_RECONCILIATION_TIMEOUT`, 1,800 seconds by default). If the GET arrives
+first, its start time applies until acceptance arrives. If the device's WebSocket stays
+closed for 60 seconds during preparation, the server revokes the lease and releases the
+slot, and the job needs a manual Resume. Reconnecting sooner restores what is left of
+the original window. A successful full GET starts
+the 60-second data idle timer. Fetching the manifest again does not reset it. Each
+successful data write starts or resets that timer, even if the first write races
+the end of the manifest request.
+
+For retained ZIPs, after command acceptance the server allows 60 seconds for
 the first HTTP GET, including acceptance confirmed by late ACK, reconciliation,
 registration, or a matching busy response. That first GET starts a separate 60-second progress window;
 only successful HTTP writes renew it. Duplicate acceptance and reconnects do not
@@ -186,7 +304,10 @@ requeues it with per-device `queue_reason: download_interrupted`. This generic r
 also covers a resumed response rejected before writing, without implying that
 network retries occurred. When the client reports `server_lease_revoked` or
 `storage_write_failed`, the server maps it to the same
-per-device manual Resume gate. A delayed report preserves a still-unconsumed
+per-device manual Resume gate. For an exact manifest assignment, a `storage_write_failed`
+interruption also reaches this gate during `validating` or `applying`. The device can
+report a failed empty-file sync or apply record write while still connected.
+A delayed report preserves a still-unconsumed
 operator Resume grant, including these transfer-interruption reasons. Dispatch
 claim, accepted progress, or active reconciliation consumes the grant; disconnect
 withdraws it. A later interruption requires another Resume.
@@ -203,14 +324,15 @@ they neither re-pause the job nor release the replacement transfer slot.
 Deploy the server and matching client update together. This rollout assumes there is
 no active Push/Sync transfer on the old APK; old unscoped job-v1 artifact URLs are
 intentionally invalid after cutover. No compatibility machinery is kept for an
-in-flight old job-v1 download. APK installation is unchanged. Cancellation intent requires schema 3 as described below; no new device
-WebSocket message type is required.
+in-flight old job-v1 download. APK installation is unchanged. Cancellation intent is
+stored in the [Push database](#identity-and-persistence) and requires no new
+device WebSocket message type.
 
 Malformed response headers rejected before writing do not invalidate an existing
 partial: the client retains it and waits for manual Resume. A changed strong ETag
 or failed artifact integrity check still rejects the artifact.
 
-Extraction and destination apply start only after size and SHA-256 verification
+For retained ZIPs, extraction and destination apply start only after size and SHA-256 verification
 and an atomic local rename. A hash mismatch removes the untrusted partial. The
 client hashes bytes as they are written, so an uninterrupted download is not read
 again for verification. A resume in a new execution never rereads its kept prefix
@@ -222,7 +344,7 @@ record and reports its exact artifact, dispatch revision, attempt, and local
 offset during registration/reconciliation. The server requeues it only when that
 evidence matches a job-v1 assignment with an immutable dispatch revision, an
 authorized dispatch gate, and no pending cancellation. Dispatch admission requires
-both `push_job_id_v1` and `push_resume_v1`; resume does not parse historical
+the required Push capabilities; resume does not parse historical
 capability snapshots or repeat the session capability check. New dispatches no
 longer write capability snapshots; the nullable database column and historical
 values remain for schema compatibility. Restarted work also
@@ -485,7 +607,7 @@ New clients register:
 
 ```json
 {
-  "capabilities": ["push_job_id_v1", "push_resume_v1"],
+  "capabilities": ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"],
   "process_instance_id": "<process UUIDv4>",
   "push_state": {"status": "available"},
   "push_runtime": {"active": null}
@@ -580,15 +702,14 @@ and under the connection-owner lock before sending. Storage recovery alone does
 not authorize another download. Pending cancellation still requires exact cleanup
 confirmation. Permanent command rejections remain terminal failures.
 
-The worker validates destination paths on the device as well as the server. It accepts only a shared-storage subdirectory, rejects protected top-level media/app directories, does not traverse destination symlinks, bounds ZIP entry count and expanded bytes, rejects duplicate or conflicting archive paths, and validates the exact job-v1 artifact size and SHA-256 before publishing the downloaded ZIP or touching the destination. Destination validation completes before the client reports `applying`.
+The worker validates destination paths on the device as well as the server. It accepts only a shared-storage subdirectory, rejects protected top-level media/app directories, does not traverse destination symlinks, bounds manifest size and entry count, rejects duplicate or conflicting paths, and checks file lengths and hashes before touching the destination. The client checks the destination before placing staged files.
 
-Push jobs require a registered GUID client advertising `push_job_id_v1` and
-`push_resume_v1` on PICO 4 Ultra Enterprise. There is one live job-based Push
+Push jobs require a registered GUID client advertising `push_job_id_v1`,
+`push_resume_v1` and `push_manifest_v1` on PICO 4 Ultra Enterprise. There is one live job-based Push
 execution path. Identity-less requests receive an explicit error; the old upload
 endpoint returns HTTP 410. Historical durable execution records and receipts are
 retained to prevent duplicate execution. Legacy serial-ID clients remain eligible
-only for APK installation/update. The 2 GiB content limit applies to uploaded
-source bytes and extracted content; ZIP overhead may make the artifact larger.
+only for APK installation/update. The default 2 GiB limit applies to accepted file bytes.
 
 Historical `DATA_DIR/bundles/` files are left untouched and are not referenced by
 the job artifact store. After stopping the old server and checking that no old
@@ -670,7 +791,7 @@ Artifact URLs in device commands are absolute HTTP(S) URLs derived from the acce
 
 On server restart:
 
-- `uploading` and `packaging` become `interrupted` and their owned work trees are cleaned;
+- `uploading` and legacy `packaging` jobs become `interrupted` and their owned work trees are cleaned;
 - expired `created` jobs become `interrupted`;
 - `waiting_transfer` returns to `queued`;
 - dispatched phases become `reconciling`;
@@ -679,7 +800,10 @@ On server restart:
 - the operator re-enables an existing job through **Resume** in Needs attention, which sends `PUSH_FILES` for the selected target devices; this also covers an uploaded `ready` job whose original dispatch send was lost;
 - scheduler wake-up immediately follows the durable re-enable and does not wait for its direct admin acknowledgement.
 
-A missing DB-referenced immutable artifact is never substituted. Startup fails the work that still needs that artifact. Canonical UUID-named artifact files with no owning DB row are treated as publication-crash orphans and removed; unknown files are left for the general stale-file policy.
+A missing DB-referenced immutable artifact is never substituted. Startup fails the work that still needs that artifact. Startup removes unowned UUID-named artifact directories, ZIPs and pending publications. Unknown names remain for the general stale-file policy.
+Artifact reads reject symbolic links. When an orphan or expired artifact is itself a
+link directly under the artifact root, cleanup unlinks only that entry, even if the target
+is missing or outside the root.
 
 A client process restart retains an Issue #94 job-v1 active record as
 `interrupted` without starting work. It advertises the durable identity and
@@ -695,7 +819,7 @@ exact identity evidence:
   becomes `interrupted` instead of starting on reconnect;
 - restart-origin `absent` becomes `interrupted` and is never automatically requeued;
 - an elapsed accept deadline enters the short exact reconciliation probe even if its in-memory waiter was lost;
-- an elapsed reconciliation deadline becomes `unconfirmed` only if the callback's stored deadline still matches and no live HTTP lease exists. A live lease defers reconciliation expiry; its watchdog owns the 60-second no-write timeout and refreshes the reconciliation deadline before revoking the lease;
+- an elapsed reconciliation deadline becomes `unconfirmed` only if the callback's stored deadline still matches and no live HTTP lease exists. A live lease defers reconciliation expiry. Its watchdog enforces the preparation and data deadlines and refreshes the reconciliation deadline before revoking the lease.
 - a matching late result or exact `absent` clears its fence without rewriting the
   old terminal job, except that an exact result for an assignment with pending
   cancellation records its actual success or failure (an explicit cancellation
@@ -733,17 +857,19 @@ An exact terminal result from the current owner settles any dispatched active ph
 | Environment variable | Default | Meaning |
 |---|---:|---|
 | `MDM_PUSH_CREATE_TIMEOUT` | `600` | Seconds allowed before upload starts |
+| `MDM_PUSH_MANIFEST_MAX_BYTES` | `2147483648` | Maximum declared and uploaded content bytes per job |
+| `MDM_PUSH_MANIFEST_MAX_ENTRIES` | `5000` | Maximum declared and uploaded file count per job, up to 100,000 |
 | `MDM_PUSH_COMMAND_SEND_TIMEOUT` | `5` | Bounded WebSocket send time |
 | `MDM_PUSH_COMMAND_ACCEPT_TIMEOUT` | `15` | Wait for accept/reject before probing |
 | `MDM_PUSH_ACCEPT_RECONCILIATION_TIMEOUT` | `60` | Pre-accept reconciliation window |
-| `MDM_PUSH_RECONCILIATION_TIMEOUT` | `1800` | Accepted-work reconciliation window when no live HTTP transfer lease is active |
+| `MDM_PUSH_RECONCILIATION_TIMEOUT` | `1800` | Seconds for manifest preparation after acceptance or the first GET and for accepted-work reconciliation without a live lease |
 | `MDM_PUSH_ARTIFACT_RETRY_WINDOW` | `604800` | Seconds terminal artifact bytes remain available for recoverable retry |
 | `MDM_PUSH_ARTIFACT_GC_INTERVAL` | `60` | Seconds between lease-aware artifact GC scans |
 | `MDM_PUSH_RECENT_JOB_LIMIT` | `100` | Recent terminal snapshots returned |
 | `MDM_PUSH_RECENT_JOB_DAYS` | `30` | Recent terminal metadata window |
 | `MDM_ADMIN_SEND_TIMEOUT` | `5` | Per-browser WebSocket send timeout in seconds |
 
-`MDM_MAX_CONCURRENT_TRANSFERS` controls the shared network resource. `MDM_TRANSFER_TIMEOUT` (default 600 seconds) remains the timeout for APK installation. Job-v1 Push instead releases a stalled slot only after 60 seconds without successful HTTP response writes, after revoking the URL and stopping the exact handler; successful writes keep healthy transfers alive beyond 600 seconds.
+`MDM_MAX_CONCURRENT_TRANSFERS` controls the shared network resource. `MDM_TRANSFER_TIMEOUT` (default 600 seconds) remains the timeout for APK installation. Push holds a slot during manifest preparation, unless the device stays disconnected for 60 seconds. After preparation, 60 seconds without a successful data write triggers URL revocation and handler shutdown before the slot is released. Healthy transfers can run beyond 600 seconds.
 
 ## Deliberate file-layout differences from the proposal
 
@@ -768,7 +894,7 @@ sequenceDiagram
     S->>DB: create job + assignments
     S-->>B: job_id, upload_url
     B->>S: POST /api/push-jobs/{job_id}/upload
-    S->>DB: uploading -> packaging -> ready
+    S->>DB: uploading -> ready once manifest and data are published
     B->>S: WS PUSH_FILES {job_id}
     S->>DB: dispatch_enabled=1
     S->>DB: queued -> waiting_transfer
@@ -778,9 +904,17 @@ sequenceDiagram
     D->>D: persist active command
     D-->>S: PUSH_JOB_ACCEPTED
     S->>DB: downloading
-    alt Metadata-bound partial already has the complete size
+    opt Manifest delivery
+        D->>D: Recover local staging and recheck its identity
+        D->>S: GET manifest with assignment lease
+        D->>D: verify manifest SHA-256
+    end
+    alt Retained ZIP already verified locally
         D->>D: reuse local partial; skip HTTP
         Note over S,D: Exact Resume authorization and dispatch slot still required
+    else Manifest placement already started, or no data left to receive
+        D->>D: skip the data GET
+        Note over D: Placement Resume rehashes staged and placed files while validating
     else Network transfer required
         D->>S: HTTP Range + If-Match + identity encoding + lease token
         opt No successful HTTP writes for 60 seconds
@@ -814,13 +948,14 @@ sequenceDiagram
             D->>S: HTTP Range + If-Match + identity encoding
         end
     end
-    D-->>S: PUSH_PHASE validating (complete bytes available, before SHA-256)
+    D-->>S: PUSH_PHASE validating (data received)
     S->>DB: validating; release exact transfer slot
-    D->>D: verify exact size and SHA-256
+    D->>D: confirm content verified
     D-->>S: PUSH_TRANSFER_COMPLETE
     D-->>S: DOWNLOAD_COMPLETE
     D-->>S: PUSH_PHASE applying
     S->>DB: applying
+    D->>D: Check type and size, recheck hashes on Resume, then place files and prune Sync extras
     D->>D: atomically clear state.active and persist terminal outbox
     D-->>S: PUSH_FILES_RESULT
     S->>DB: one transaction: current assignment/fence + result + affected revisions

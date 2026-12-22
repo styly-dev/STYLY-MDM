@@ -10,6 +10,7 @@ commit, matching the Issue #91 design.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 import uuid
 from collections.abc import Iterable, Mapping
@@ -17,8 +18,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from .push_artifacts import (
+    artifact_data_path,
+    artifact_manifest_path,
+    is_file_of_size,
+    read_verified_manifest,
+)
 from .push_job_store import PushJobStore, StoreConflict, StoreNotFound, now_ms
 from .push_jobs import (
+    CAP_PUSH_MANIFEST_V1,
     DeviceState,
     JobState,
     MANUAL_WAIT_QUEUE_REASONS,
@@ -34,6 +42,8 @@ from .push_jobs import (
     require_uuid,
     validate_device_transition,
 )
+
+log = logging.getLogger("stylymdm.push.manager")
 
 
 NON_TERMINAL_JOB_VALUES = (
@@ -267,19 +277,36 @@ class PushJobManager:
 
     @staticmethod
     def _artifact_file_available(artifact: Mapping[str, Any], root: Path | None) -> bool:
-        """Check immutable bytes while the caller holds the artifact transaction."""
+        """Check immutable bytes while the caller holds the artifact transaction.
+
+        A read error does not prove that the bytes are gone, so it must not end or
+        reject work. The artifact routes check the bytes again when serving them.
+        """
         if root is None:
             return False
         try:
-            storage_name = artifact["storage_name"]
-            path = root / storage_name
+            record = dict(artifact)
+            if not is_file_of_size(artifact_data_path(root, record), record["byte_size"]):
+                return False
+            if record.get("artifact_format", "zip") == "zip":
+                return True
+            manifest = read_verified_manifest(artifact_manifest_path(root, record), record["sha256"])
+            if manifest is None:
+                return False
+            value = json.loads(manifest)
+            if not isinstance(value, dict):
+                return False
+            files = value.get("files")
             return (
-                Path(storage_name).name == storage_name
-                and path.resolve().parent == root.resolve()
-                and path.is_file()
-                and path.stat().st_size == artifact["byte_size"]
+                value.get("version") == 1
+                and isinstance(files, list)
+                and len(files) == record["entry_count"]
+                and sum(item["size"] for item in files) == record["byte_size"]
             )
-        except (OSError, ValueError, RuntimeError):
+        except OSError as error:
+            log.warning("Could not check Push artifact %s: %s", artifact["storage_name"], error)
+            return True
+        except (ValueError, RuntimeError, TypeError, KeyError, json.JSONDecodeError):
             return False
 
     async def retry_failed(
@@ -1101,7 +1128,8 @@ class PushJobManager:
                     SELECT d.*, j.state AS job_state, j.dest_path,
                            j.dispatch_enabled, j.dispatch_paused_reason,
                            j.artifact_id AS job_artifact_id,
-                           a.byte_size, a.storage_name, a.retention_state
+                           a.byte_size, a.storage_name, a.retention_state,
+                           a.artifact_format, a.sha256, a.entry_count
                     FROM push_job_devices d
                     JOIN push_jobs j ON j.job_id=d.job_id
                     LEFT JOIN push_artifacts a ON a.artifact_id=j.artifact_id
@@ -1179,9 +1207,16 @@ class PushJobManager:
                     snapshot = self.store._snapshot(conn, job_id)
                     self.store._commit(conn)
                     return "retained", [snapshot]
-                if not late_timeout and current is not DeviceState.RECONCILING and not (
+                # Manifest jobs still write empty files and apply checkpoints after
+                # releasing the HTTP lease. These failures need no disconnect first.
+                direct_interruption = (
                     transfer_interrupted and current is DeviceState.DOWNLOADING
-                ):
+                ) or (
+                    reason == "storage_write_failed"
+                    and row["artifact_format"] == CAP_PUSH_MANIFEST_V1
+                    and current in {DeviceState.VALIDATING, DeviceState.APPLYING}
+                )
+                if not late_timeout and current is not DeviceState.RECONCILING and not direct_interruption:
                     snapshot = self.store._snapshot(conn, job_id)
                     self.store._commit(conn)
                     return "rejected", [snapshot]
@@ -1200,7 +1235,7 @@ class PushJobManager:
                         (device_id, job_id, attempt, ProtocolMode.JOB_V1.value),
                     )
                 else:
-                    if current is DeviceState.DOWNLOADING:
+                    if direct_interruption:
                         validate_device_transition(current, DeviceState.RECONCILING)
                     validate_device_transition(DeviceState.RECONCILING, DeviceState.QUEUED)
                 conn.execute(
@@ -1965,8 +2000,9 @@ class PushJobManager:
     def orphan_artifacts_sync(self, artifact_root: Path) -> list[str]:
         """Return canonical publication files that no artifact row owns.
 
-        Only UUIDv4 ``.zip`` names produced by this lifecycle are considered. Unknown
-        files remain for the general stale-file policy rather than being guessed at.
+        Only UUIDv4 ZIP files and manifest artifact directories produced by this
+        lifecycle are considered. Unknown paths remain for the general stale-file
+        policy rather than being guessed at.
         """
 
         referenced = self.store._call_sync(
@@ -1977,10 +2013,20 @@ class PushJobManager:
         )
         result: list[str] = []
         for path in artifact_root.iterdir() if artifact_root.exists() else ():
-            if not path.is_file() or path.suffix.lower() != ".zip":
-                continue
+            pending = path.name.startswith(".") and path.name.endswith(".pending")
+            is_zip = path.suffix.lower() == ".zip"
+            if not path.is_symlink():
+                expected_type = path.is_file() if is_zip else path.is_dir()
+                if not expected_type:
+                    continue
             try:
-                parsed = uuid.UUID(path.stem)
+                if pending:
+                    identity = path.name[1:-len(".pending")]
+                elif is_zip:
+                    identity = path.stem
+                else:
+                    identity = path.name
+                parsed = uuid.UUID(identity)
             except ValueError:
                 continue
             if parsed.version == 4 and path.name not in referenced:
@@ -1998,7 +2044,7 @@ class PushJobManager:
         def op(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             rows = conn.execute(
                 """
-                SELECT j.job_id, j.state, a.storage_name
+                SELECT j.job_id, j.state, a.*
                 FROM push_jobs j
                 JOIN push_artifacts a ON a.artifact_id=j.artifact_id
                 WHERE j.state IN ('ready','running','reconciling')
@@ -2007,7 +2053,7 @@ class PushJobManager:
             missing = [
                 row
                 for row in rows
-                if not (root / row["storage_name"]).is_file()
+                if not self._artifact_file_available(dict(row), root)
             ]
             if not missing:
                 return []

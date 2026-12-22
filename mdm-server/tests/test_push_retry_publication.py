@@ -9,7 +9,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from server_test_helpers import reset_server_state
 from styly_mdm import server
 from styly_mdm.push_jobs import DeviceState, JobState, ProtocolMode, canonicalize_create_request
-from push_test_helpers import completed, manager
+from push_test_helpers import completed, manager, publish_manifest
 from ws_test_helpers import receive_type
 
 
@@ -53,14 +53,7 @@ async def test_retry_dependency_revised_and_published_when_newer_work_ends(
         await store.start_upload(job_id)
         store.recover_startup_sync(accept_reconciliation_timeout_ms=1000, reconciliation_timeout_ms=1000)
     else:
-        await store.start_upload(job_id)
-        await store.mark_packaging(job_id, 1, 4)
-        artifact_id = str(uuid.uuid4())
-        await store.publish_artifact(job_id, {
-            "artifact_id": artifact_id, "storage_name": artifact_id + ".zip",
-            "display_filename": "newer.zip", "byte_size": 4,
-            "sha256": "b" * 64, "entry_count": 1,
-        })
+        await publish_manifest(store, job_id, b"new!")
         if ending == "cancel":
             await store.enable_dispatch(job_id)
             store.recover_startup_sync(accept_reconciliation_timeout_ms=1000, reconciliation_timeout_ms=1000)

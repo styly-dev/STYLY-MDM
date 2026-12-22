@@ -137,7 +137,7 @@ async def test_resume_after_disconnect_does_not_duplicate_a_slot_waiting_task(
     ws = AcceptingWs()
     session = LiveSession(
         device_id="D1", session_id="session", ws=ws,
-        capabilities=frozenset({"push_job_id_v1", "push_resume_v1"}),
+        capabilities=frozenset({"push_job_id_v1", "push_resume_v1", "push_manifest_v1"}),
         process_instance_id="process", owner_lock=asyncio.Lock(), http_base="http://server",
     )
     sessions = {"D1": session}

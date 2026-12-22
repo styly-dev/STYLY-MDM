@@ -9,8 +9,9 @@ from styly_mdm.push_job_manager import PushJobManager
 from styly_mdm.push_job_store import PushJobStore, StoreConflict
 from styly_mdm.push_jobs import ProtocolMode, canonicalize_create_request
 from styly_mdm.push_runtime import PushRuntime
+from push_test_helpers import publish_manifest
 
-CAPS = ['push_job_id_v1', 'push_resume_v1']
+CAPS = ['push_job_id_v1', 'push_resume_v1', 'push_manifest_v1']
 
 
 @pytest.fixture
@@ -30,12 +31,7 @@ async def _ready_job(manager, devices, *, dispatch=True):
         request, {device: (ProtocolMode.JOB_V1, CAPS) for device in devices}, 600_000,
     )
     job_id = job['job_id']
-    await manager.store.start_upload(job_id)
-    await manager.store.mark_packaging(job_id, 1, 1)
-    await manager.store.publish_artifact(job_id, {
-        'artifact_id': str(uuid.uuid4()), 'storage_name': str(uuid.uuid4()) + '.zip',
-        'display_filename': 'content.zip', 'byte_size': 1, 'sha256': 'a' * 64, 'entry_count': 1,
-    })
+    await publish_manifest(manager.store, job_id)
     if dispatch:
         await manager.store.enable_dispatch(job_id)
     return job_id
@@ -147,12 +143,6 @@ async def test_dispatch_skips_devices_that_are_offline(manager):
 @pytest.mark.asyncio
 async def test_retry_failed_targets_only_online_devices(manager, tmp_path):
     job_id = await _ready_job(manager, ['ON', 'OFF'])
-    artifact = (await manager.get_snapshot(job_id))['artifact']
-    (tmp_path / (artifact['artifact_id'] + '.zip')).write_bytes(b'a')
-    await manager.store._call(lambda conn: conn.execute(
-        "UPDATE push_artifacts SET storage_name=? WHERE artifact_id=?",
-        (artifact['artifact_id'] + '.zip', artifact['artifact_id']),
-    ))
     for device in ('ON', 'OFF'):
         await _set(manager, job_id, device, state='failed', failure_code='download_failed')
 

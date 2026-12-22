@@ -8,24 +8,26 @@ leaving unrelated device commands on the established server path.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import re
+import unicodedata
 import uuid
 from collections.abc import Callable, Iterator, MutableMapping
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from aiohttp import WSCloseCode, WSMsgType, web as aiohttp_web
 
+from . import push_artifacts
 from .device_policy import (
     CommandNotAllowedError,
     PROVISIONAL_POWER_COMMANDS,
     command_allowed,
 )
-from .push_artifacts import ArtifactStore
 from .file_transfer import stream_file
 from .push_job_manager import PushJobManager
 from .push_job_store import (
@@ -38,6 +40,7 @@ from .push_job_store import (
 from .push_jobs import (
     PUSH_JOB_CAPABILITIES,
     CAP_PUSH_JOB_ID_V1,
+    CAP_PUSH_MANIFEST_V1,
     DeviceState,
     JobState,
     ProtocolMode,
@@ -58,6 +61,66 @@ _ORIGINAL_CREATE_APP: Any = None
 _RUNTIME_BY_DATA_DIR: dict[Path, "PushRuntime"] = {}
 _BACKGROUND_LOOP_RETRY_DELAY = 1.0
 _RECONCILIATION_POLL_INTERVAL = 1.0
+MANIFEST_PROTOCOL_MAX_ENTRIES = 100_000
+MANIFEST_PROTOCOL_MAX_PATH_BYTES = 4096
+MANIFEST_PROTOCOL_MAX_PATH_SEGMENTS = 128
+# Android shared storage cannot store a longer file or folder name.
+MANIFEST_PROTOCOL_MAX_NAME_BYTES = 255
+
+
+class _ManifestPathError(PushJobError):
+    """A definitive manifest rejection, even if detected before upload completes."""
+
+
+class _ManifestUploadPaths:
+    """Validate file and directory names as multipart headers arrive."""
+
+    def __init__(self) -> None:
+        self.files: dict[tuple[str, ...], str] = {}
+        self.directories: dict[tuple[str, ...], str] = {}
+
+    def add(self, path: str) -> None:
+        # Reject paths that cannot fit even if the selected folder is stripped.
+        self.check_length(path.split("/", 1)[-1])
+        parts = path.split("/")
+        key = tuple(unicodedata.normalize("NFC", part).casefold() for part in parts)
+        previous = self.files.get(key)
+        if previous == path:
+            raise PushJobError(f"duplicate uploaded path: {path}")
+        if previous is not None:
+            raise _ManifestPathError(
+                f"manifest paths alias on a case-insensitive destination: {previous}, {path}"
+            )
+        if key in self.directories:
+            raise _ManifestPathError(f"manifest file path conflicts with a directory: {path}")
+        for depth in range(1, len(key)):
+            parent = key[:depth]
+            if parent in self.files:
+                raise _ManifestPathError(f"manifest file path conflicts with a directory: {path}")
+            # Earlier iterations already checked the spelling of each ancestor.
+            spelling = parts[depth - 1]
+            if self.directories.setdefault(parent, spelling) != spelling:
+                raise _ManifestPathError(f"manifest contains case or Unicode aliases for directory: {path}")
+        self.files[key] = path
+
+    @staticmethod
+    def check_length(path: str) -> None:
+        if (
+            len(path.encode("utf-8")) > MANIFEST_PROTOCOL_MAX_PATH_BYTES
+            or path.count("/") >= MANIFEST_PROTOCOL_MAX_PATH_SEGMENTS
+        ):
+            raise _ManifestPathError(f"manifest path exceeds protocol limits: {path}")
+        for name in path.split("/"):
+            if len(name.encode("utf-8")) > MANIFEST_PROTOCOL_MAX_NAME_BYTES:
+                raise _ManifestPathError(
+                    f"file or folder name is longer than {MANIFEST_PROTOCOL_MAX_NAME_BYTES} "
+                    f"UTF-8 bytes: {name}"
+                )
+
+
+def _store_chunk(blob: BinaryIO, digest: Any, chunk: bytes) -> None:
+    blob.write(chunk)
+    digest.update(chunk)
 
 
 def _env_seconds(name: str, default: float) -> float:
@@ -65,12 +128,13 @@ def _env_seconds(name: str, default: float) -> float:
     return max(0.05, value)
 
 
-def _is_file_of_size(path: Path, size: int) -> bool:
-    try:
-        stat = path.stat()
-    except OSError:
-        return False
-    return path.is_file() and stat.st_size == size
+def _env_positive_int(name: str, default: int, *, max_value: int | None = None) -> int:
+    value = int(os.environ.get(name, str(default)))
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    if max_value is not None and value > max_value:
+        raise ValueError(f"{name} must be <= {max_value}")
+    return value
 
 
 def _uuid_v4_or_none(value: Any) -> str | None:
@@ -306,9 +370,20 @@ class PushRuntime:
     def __init__(self, legacy_server: Any, data_dir: Path) -> None:
         self.legacy = legacy_server
         self.data_dir = data_dir
+        # Opening the store can upgrade an existing database irreversibly.
+        self.manifest_max_bytes = _env_positive_int(
+            "MDM_PUSH_MANIFEST_MAX_BYTES",
+            legacy_server.MAX_BUNDLE_SIZE,
+            max_value=(1 << 63) - 1,
+        )
+        self.manifest_max_entries = _env_positive_int(
+            "MDM_PUSH_MANIFEST_MAX_ENTRIES",
+            legacy_server.MAX_BUNDLE_ENTRIES,
+            max_value=MANIFEST_PROTOCOL_MAX_ENTRIES,
+        )
         self.store = PushJobStore(data_dir / "push_jobs.sqlite3")
         self.manager = PushJobManager(self.store)
-        self.artifacts = ArtifactStore(data_dir)
+        self.artifacts = push_artifacts.ArtifactStore(data_dir)
         self.leases = PushTransferLeases()
         self.transfers = TransferRegistry(self.leases.revoke_now)
         self.install_transfers = _InstallTransferAdapter(self.transfers)
@@ -406,7 +481,7 @@ class PushRuntime:
         self.startup_cleanup.clear()
         for storage_name in self.startup_orphan_artifacts:
             try:
-                await asyncio.to_thread(self.artifacts.remove_orphan, storage_name)
+                await asyncio.to_thread(self.artifacts.remove_artifact, self.artifacts.artifact_root, storage_name)
             except (OSError, ValueError):
                 log.exception("Could not remove orphan Push artifact %s", storage_name)
         self.startup_orphan_artifacts.clear()
@@ -539,10 +614,16 @@ class PushRuntime:
                     self._create_response(existing), status=200
                 )
 
-            if canonical.source.declared_file_count > self.legacy.MAX_BUNDLE_ENTRIES:
-                raise PushJobError("declared file count exceeds the server limit")
-            if canonical.source.declared_total_bytes > self.legacy.MAX_BUNDLE_SIZE:
-                raise PushJobError("declared total bytes exceed the server limit")
+            if canonical.source.declared_file_count > self.manifest_max_entries:
+                raise PushJobError(
+                    f"selected {canonical.source.declared_file_count:,} files exceed "
+                    f"configured server limit of {self.manifest_max_entries:,} files"
+                )
+            if canonical.source.declared_total_bytes > self.manifest_max_bytes:
+                raise PushJobError(
+                    f"selected content size {canonical.source.declared_total_bytes:,} bytes exceeds "
+                    f"configured server limit of {self.manifest_max_bytes:,} bytes"
+                )
 
             protocols: dict[str, tuple[ProtocolMode, set[str]]] = {}
             dispatch_sessions = self._dispatch_sessions()
@@ -566,6 +647,15 @@ class PushRuntime:
                         f"(free device storage and reboot it if this persists): {device_id}"
                     )
                 if missing:
+                    if CAP_PUSH_MANIFEST_V1 in missing:
+                        device_label = (
+                            (entry or {}).get("label")
+                            or (record or {}).get("label")
+                            or device_id
+                        )
+                        raise PushJobError(
+                            f"Update the MDM client on {device_label}, then try Push/Sync again."
+                        )
                     raise PushJobError(
                         f"target does not support {', '.join(missing)}: {device_id}"
                     )
@@ -609,65 +699,71 @@ class PushRuntime:
 
     async def upload_handler(self, request: aiohttp_web.Request) -> aiohttp_web.Response:
         job_id = request.match_info["job_id"]
-        packaging = False
+        upload_received = False
         try:
             snapshot = await self.store.start_upload(job_id)
             await self.publish(snapshot)
             self.arm_created_deadline()
             reader = await request.multipart()
-            upload_root = await asyncio.to_thread(self.artifacts.upload_dir, job_id)
-            seen: set[str] = set()
-            actual_count = 0
+            work_dir = await asyncio.to_thread(self.artifacts.work_dir, job_id)
+            blob_path = work_dir / "artifact.part"
+            paths = _ManifestUploadPaths()
+            uploaded_files: list[dict[str, Any]] = []
             actual_bytes = 0
-            while True:
-                part = await reader.next()
-                if part is None:
-                    break
-                if part.name != "files":
-                    while await part.read_chunk():
-                        pass
-                    continue
-                relative = self.legacy.sanitize_relpath(part.filename)
-                if relative is None:
-                    raise PushJobError(f"unsafe uploaded path: {part.filename!r}")
-                if self.legacy.is_os_metadata(relative):
-                    while await part.read_chunk():
-                        pass
-                    continue
-                if relative in seen:
-                    raise PushJobError(f"duplicate uploaded path: {relative}")
-                seen.add(relative)
-                actual_count += 1
-                if actual_count > self.legacy.MAX_BUNDLE_ENTRIES:
-                    raise PushJobError("upload exceeds the entry limit")
-                destination = upload_root.joinpath(*relative.split("/"))
-                handle = await asyncio.to_thread(self._open_owned_upload, destination)
-                try:
+            with blob_path.open("xb") as blob:
+                while True:
+                    part = await reader.next()
+                    if part is None:
+                        break
+                    if part.name != "files":
+                        while await part.read_chunk():
+                            pass
+                        continue
+                    relative = self.legacy.sanitize_relpath(part.filename)
+                    if relative is None:
+                        raise PushJobError(f"unsafe uploaded path: {part.filename!r}")
+                    if self.legacy.is_os_metadata(relative):
+                        while await part.read_chunk():
+                            pass
+                        continue
+                    paths.add(relative)
+                    file_count = len(uploaded_files) + 1
+                    if file_count > self.manifest_max_entries:
+                        raise PushJobError(
+                            f"received {file_count:,} files, exceeding configured server limit "
+                            f"of {self.manifest_max_entries:,} files"
+                        )
+                    digest = hashlib.sha256()
+                    file_size = 0
                     while True:
                         chunk = await part.read_chunk(size=1024 * 1024)
                         if not chunk:
                             break
                         actual_bytes += len(chunk)
-                        if actual_bytes > self.legacy.MAX_BUNDLE_SIZE:
-                            raise PushJobError("upload exceeds the byte limit")
-                        await asyncio.to_thread(handle.write, chunk)
-                    await asyncio.to_thread(self._flush_fsync, handle)
-                finally:
-                    await asyncio.to_thread(handle.close)
-            if actual_count == 0:
+                        file_size += len(chunk)
+                        if actual_bytes > self.manifest_max_bytes:
+                            raise PushJobError(
+                                f"received {actual_bytes:,} bytes, exceeding configured server limit "
+                                f"of {self.manifest_max_bytes:,} bytes"
+                            )
+                        await asyncio.to_thread(_store_chunk, blob, digest, chunk)
+                    uploaded_files.append({
+                        "path": relative,
+                        "size": file_size,
+                        "sha256": digest.hexdigest(),
+                    })
+                await asyncio.to_thread(blob.flush)
+            upload_received = True
+            if not uploaded_files:
                 raise PushJobError("upload contains no content files")
 
-            snapshot = await self.store.mark_packaging(
-                job_id, actual_count, actual_bytes
-            )
-            packaging = True
-            await self.publish(snapshot)
             artifact = await asyncio.to_thread(
-                self._package_and_publish,
+                self._publish_manifest_upload,
                 job_id,
-                upload_root,
+                blob_path,
                 snapshot["source_label"],
-                tuple(sorted(seen)),
+                uploaded_files,
+                actual_bytes,
             )
             ready = await self.store.publish_artifact(job_id, artifact)
             await self.publish(ready)
@@ -698,42 +794,42 @@ class PushRuntime:
         except StoreConflict as exc:
             return aiohttp_web.json_response({"error": str(exc)}, status=409)
         except BaseException as exc:
-            state = JobState.FAILED if packaging else JobState.INTERRUPTED
-            code = "packaging_failed" if packaging else "upload_interrupted"
+            failed = upload_received or isinstance(exc, _ManifestPathError)
+            state = JobState.FAILED if failed else JobState.INTERRUPTED
+            code = "publication_failed" if failed else "upload_interrupted"
             await self._record_upload_failure(job_id, state, code, str(exc))
             await asyncio.to_thread(self.artifacts.cleanup_work_best_effort, job_id)
             status = 422 if isinstance(exc, (PushJobError, ValueError)) else 500
             return aiohttp_web.json_response({"error": str(exc)}, status=status)
 
-    @staticmethod
-    def _open_owned_upload(path: Path) -> Any:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        return path.open("xb")
-
-    @staticmethod
-    def _flush_fsync(handle: Any) -> None:
-        handle.flush()
-        os.fsync(handle.fileno())
-
-    def _package_and_publish(
+    def _publish_manifest_upload(
         self,
         job_id: str,
-        upload_root: Path,
+        blob_path: Path,
         source_label: str,
-        relative_paths: tuple[str, ...],
+        files: list[dict[str, Any]],
+        total_bytes: int,
     ) -> dict[str, object]:
-        _common_root, stripped = self.legacy.strip_common_root(list(relative_paths))
-        if stripped != list(relative_paths):
-            root_name = relative_paths[0].split("/", 1)[0]
-            content_root = upload_root / root_name
-        else:
-            content_root = upload_root
-        part_path = self.artifacts.work_dir(job_id) / "artifact.part"
-        self.legacy.zip_tree(content_root, part_path)
+        _, stripped = self.legacy.strip_common_root(
+            [item["path"] for item in files]
+        )
+        for item, path in zip(files, stripped, strict=True):
+            _ManifestUploadPaths.check_length(path)
+            item["path"] = path
+        manifest = json.dumps(
+            {"version": 1, "files": files},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        if len(manifest) > push_artifacts.MANIFEST_PROTOCOL_MAX_METADATA_BYTES:
+            raise PushJobError(
+                f"manifest metadata size {len(manifest):,} bytes exceeds the protocol "
+                f"limit of {push_artifacts.MANIFEST_PROTOCOL_MAX_METADATA_BYTES:,} bytes"
+            )
         safe = re.sub(r"[^A-Za-z0-9._-]", "_", source_label).strip("._-") or "bundle"
-        display_filename = safe if safe.lower().endswith(".zip") else f"{safe}.zip"
-        return self.artifacts.publish(
-            job_id, part_path, display_filename, len(relative_paths)
+        display_filename = safe if safe.lower().endswith(".bin") else f"{safe}.bin"
+        return self.artifacts.publish_manifest_stream(
+            job_id, blob_path, manifest, display_filename, len(files), total_bytes
         )
 
     async def _record_upload_failure(
@@ -752,15 +848,24 @@ class PushRuntime:
                 self.scheduler.wake()
 
     async def artifact_handler(self, request: aiohttp_web.Request) -> aiohttp_web.StreamResponse:
+        return await self._artifact_request(request, manifest=False)
+
+    async def manifest_handler(self, request: aiohttp_web.Request) -> aiohttp_web.StreamResponse:
+        return await self._artifact_request(request, manifest=True)
+
+    async def _artifact_request(
+        self, request: aiohttp_web.Request, *, manifest: bool
+    ) -> aiohttp_web.StreamResponse:
         token = request.query.get("lease")
+        artifact_id = request.match_info["artifact_id"]
         if request.method == "HEAD":
             if not isinstance(token, str) or not self.leases.valid(
-                request.match_info["artifact_id"], token
+                artifact_id, token
             ):
                 raise aiohttp_web.HTTPConflict(headers={
                     "X-Push-Lease-Status": "revoked", "Cache-Control": "no-store",
                 })
-            return await self._serve_artifact(request, token)
+            return await self._serve_artifact(request, token, manifest=manifest)
         task = asyncio.current_task()
         claim = (
             await self.leases.claim(
@@ -777,24 +882,29 @@ class PushRuntime:
                 }
             )
         try:
-            return await self._serve_artifact(request, token)
+            return await self._serve_artifact(request, token, manifest=manifest)
         finally:
             self.leases.unclaim(token, task)
 
     async def _serve_artifact(
-        self, request: aiohttp_web.Request, token: str
+        self, request: aiohttp_web.Request, token: str, *, manifest: bool = False
     ) -> aiohttp_web.StreamResponse:
         record = await self.store.artifact_record(request.match_info["artifact_id"])
         if record is None or record.get("retention_state") == "deleted":
             raise aiohttp_web.HTTPNotFound()
+        if manifest:
+            return await self._serve_manifest(request, token, record)
+        total = int(record["byte_size"])
         try:
             path = self.artifacts.path_for_record(record)
+            # Truncated or replaced bytes would yield a body shorter than its declared
+            # Content-Length, leaving the client waiting until its idle timeout.
+            available = await asyncio.to_thread(push_artifacts.is_file_of_size, path, total)
         except ValueError:
             raise aiohttp_web.HTTPNotFound()
-        total = int(record["byte_size"])
-        # Truncated or replaced bytes would yield a body shorter than its declared
-        # Content-Length, leaving the client waiting until its idle timeout.
-        if not await asyncio.to_thread(_is_file_of_size, path, total):
+        except OSError as error:
+            raise self._artifact_read_failed(record, error)
+        if not available:
             log.error("Push artifact bytes are missing or have the wrong size: %s", path)
             raise aiohttp_web.HTTPNotFound()
         return await stream_file(
@@ -803,8 +913,45 @@ class PushRuntime:
             total,
             record["sha256"],
             cache_control="no-store",
+            content_type=(
+                "application/octet-stream"
+                if record.get("artifact_format") == CAP_PUSH_MANIFEST_V1
+                else "application/zip"
+            ),
             on_progress=lambda byte_count: self.leases.progress(token, byte_count),
         )
+
+    @staticmethod
+    def _artifact_read_failed(record: dict[str, Any], error: OSError) -> aiohttp_web.HTTPException:
+        """Ask the device to retry: 404 would end its job and discard staged files."""
+        log.error("Could not read Push artifact %s: %s", record["artifact_id"], error)
+        return aiohttp_web.HTTPServiceUnavailable(headers={"Cache-Control": "no-store"})
+
+    async def _serve_manifest(
+        self, request: aiohttp_web.Request, token: str, record: dict[str, Any]
+    ) -> aiohttp_web.StreamResponse:
+        try:
+            path = self.artifacts.manifest_path_for_record(record)
+            manifest = await asyncio.to_thread(
+                push_artifacts.read_verified_manifest, path, record["sha256"]
+            )
+        except ValueError:
+            raise aiohttp_web.HTTPNotFound()
+        except OSError as error:
+            raise self._artifact_read_failed(record, error)
+        if manifest is None:
+            raise aiohttp_web.HTTPNotFound()
+        response = await stream_file(
+            request,
+            manifest,
+            len(manifest),
+            record["sha256"],
+            cache_control="no-store",
+            content_type="application/json; charset=utf-8",
+        )
+        if request.method == "GET" and response.status == 200:
+            self.leases.manifest_ready(token)
+        return response
 
     @staticmethod
     def _registered_capabilities(payload: dict[str, Any]) -> frozenset[str]:
@@ -2374,6 +2521,9 @@ def install(server: Any) -> None:
         app.router.add_post("/api/push-jobs", runtime.create_job_handler)
         app.router.add_post(
             "/api/push-jobs/{job_id}/upload", runtime.upload_handler
+        )
+        app.router.add_get(
+            "/artifacts/{artifact_id}/manifest", runtime.manifest_handler
         )
         app.router.add_get("/artifacts/{artifact_id}", runtime.artifact_handler)
         app.on_startup.append(runtime.on_startup)

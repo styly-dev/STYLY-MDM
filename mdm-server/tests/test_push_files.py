@@ -1,17 +1,16 @@
-"""Tests for Push job packaging safety and the retired pre-job API boundary."""
+"""Tests for Push job upload safety and the retired pre-job API boundary."""
 
 import hashlib
 import json
-import struct
 import uuid
-import zipfile
+from contextlib import asynccontextmanager
 
 import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
 import styly_mdm
-from styly_mdm import server
+from styly_mdm import push_artifacts, server
 
 
 @pytest.mark.parametrize(
@@ -42,85 +41,6 @@ def test_strip_common_root():
     assert server.strip_common_root(["x/a.txt", "y/b.txt"]) == (None, ["x/a.txt", "y/b.txt"])
 
 
-def test_zip_tree_stores_forward_slash_relative_names(tmp_path):
-    root = tmp_path / "src"
-    (root / "sub").mkdir(parents=True)
-    (root / "a.txt").write_bytes(b"AAA")
-    (root / "sub" / "b.txt").write_bytes(b"BBB")
-    dest_zip = tmp_path / "out.zip"
-
-    server.zip_tree(root, dest_zip)
-
-    with zipfile.ZipFile(dest_zip) as archive:
-        assert set(archive.namelist()) == {"a.txt", "sub/b.txt"}
-        assert archive.read("sub/b.txt") == b"BBB"
-
-
-def test_zip_tree_marks_zip64_directory_offset_for_android(tmp_path, monkeypatch):
-    # Force a ZIP64 end record with small files. CPython normally switches at 2 GiB.
-    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 128)
-    root = tmp_path / "src"
-    root.mkdir()
-    payload = bytes(range(256)) * 4
-    (root / "payload.bin").write_bytes(payload)
-    dest_zip = tmp_path / "zip64.zip"
-
-    server.zip_tree(root, dest_zip)
-
-    data = dest_zip.read_bytes()
-    assert data[-42:-38] == b"PK\x06\x07"
-    assert data[-22:-18] == b"PK\x05\x06"
-    assert struct.unpack_from("<I", data, len(data) - 6)[0] == 0xffffffff
-    with zipfile.ZipFile(dest_zip) as archive:
-        assert archive.read("payload.bin") == payload
-        assert archive.testzip() is None
-
-
-def test_zip_tree_preserves_classic_zip_directory_offset(tmp_path):
-    root = tmp_path / "src"
-    root.mkdir()
-    (root / "payload.txt").write_bytes(b"payload")
-    dest_zip = tmp_path / "classic.zip"
-
-    server.zip_tree(root, dest_zip)
-
-    data = dest_zip.read_bytes()
-    assert data[-22:-18] == b"PK\x05\x06"
-    assert struct.unpack_from("<I", data, len(data) - 6)[0] != 0xffffffff
-    with zipfile.ZipFile(dest_zip) as archive:
-        assert archive.read("payload.txt") == b"payload"
-
-
-def test_zip64_end_record_validation_fails_closed(tmp_path, monkeypatch):
-    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 128)
-    path = tmp_path / "invalid.zip"
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("payload.bin", bytes(range(256)) * 4)
-    data = bytearray(path.read_bytes())
-    assert data[-42:-38] == b"PK\x06\x07"
-    data[-42] ^= 1  # Corrupt the ZIP64 locator before publication.
-    path.write_bytes(data)
-
-    with pytest.raises(ValueError, match="invalid ZIP64 end records"):
-        server._mark_zip64_directory_offset(path)
-
-
-def test_zip64_existing_sentinel_is_left_unchanged(tmp_path, monkeypatch):
-    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 128)
-    path = tmp_path / "already-marked.zip"
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("payload.bin", bytes(range(256)) * 4)
-    data = bytearray(path.read_bytes())
-    data[-6:-2] = b"\xff" * 4
-    path.write_bytes(data)
-
-    server._mark_zip64_directory_offset(path)
-
-    assert path.read_bytes() == data
-    with zipfile.ZipFile(path) as archive:
-        assert archive.read("payload.bin") == bytes(range(256)) * 4
-
-
 @pytest.mark.asyncio
 async def test_retired_bundle_api_fails_fast_and_does_not_serve_existing_files(tmp_path):
     server._apply_data_dir(str(tmp_path))
@@ -149,9 +69,8 @@ async def test_retired_bundle_api_fails_fast_and_does_not_serve_existing_files(t
     assert old_bundle.read_bytes() == b"preserve"
 
 
-async def _registered_push_device(session, base):
+async def _register_push_device(device):
     device_id = str(uuid.uuid4())
-    device = await session.ws_connect(base + "/ws/device")
     await device.send_json({
         "type": "REGISTER",
         "identity_scheme": server.IDENTITY_SCHEME,
@@ -160,7 +79,7 @@ async def _registered_push_device(session, base):
         "ip": "127.0.0.1",
         "version_code": 11,
         "version_name": "test",
-        "capabilities": ["push_job_id_v1", "push_resume_v1"],
+        "capabilities": ["push_job_id_v1", "push_resume_v1", "push_manifest_v1"],
         "process_instance_id": str(uuid.uuid4()),
         "push_state": {"status": "available"},
         "push_runtime": {"active": None},
@@ -170,101 +89,203 @@ async def _registered_push_device(session, base):
         if message.type == aiohttp.WSMsgType.TEXT and json.loads(message.data).get(
             "type"
         ) == "REGISTERED":
-            return device_id, device
+            return device_id
 
 
-async def _create_job(session, base, device_id):
-    response = await session.post(base + "/api/push-jobs", json={
+@asynccontextmanager
+async def _push_client(tmp_path):
+    server._apply_data_dir(str(tmp_path))
+    async with TestClient(TestServer(styly_mdm.create_app())) as client:
+        async with client.ws_connect("/ws/device") as device:
+            device_id = await _register_push_device(device)
+            yield client, device_id
+
+
+async def _post_job(client, device_id, file_count, total_bytes):
+    return await client.post("/api/push-jobs", json={
         "client_request_id": str(uuid.uuid4()),
         "target_devices": [device_id],
         "mode": "push",
         "dest_path": "/sdcard/STYLY/content",
         "source": {
             "display_name": "myfolder",
-            "declared_file_count": 4,
-            "declared_total_bytes": 64,
+            "declared_file_count": file_count,
+            "declared_total_bytes": total_bytes,
         },
     })
+
+
+async def _create_job(client, device_id, file_count=4, total_bytes=64):
+    response = await _post_job(client, device_id, file_count, total_bytes)
     assert response.status == 201
     return await response.json()
 
 
+async def _upload(client, job, files):
+    # Browser FormData sends filename paths literally, including slashes and percent signs.
+    form = aiohttp.FormData(quote_fields=False)
+    for filename, data in files:
+        form.add_field("files", data, filename=filename)
+    return await client.post(job["upload_url"], data=form)
+
+
+@pytest.mark.parametrize(
+    ("file_count", "total_bytes", "expected_error"),
+    [
+        (3, 0, "selected 3 files exceed configured server limit of 2 files"),
+        (1, 9, "selected content size 9 bytes exceeds configured server limit of 8 bytes"),
+    ],
+)
 @pytest.mark.asyncio
-async def test_job_publishes_zip64_compatibility_change_before_hashing(tmp_path, monkeypatch):
-    server._apply_data_dir(str(tmp_path))
-    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 128)
-    async with TestClient(TestServer(styly_mdm.create_app())) as client:
-        base = str(client.make_url("/"))[:-1]
-        device_id, device = await _registered_push_device(client.session, base)
-        try:
-            job = await _create_job(client.session, base, device_id)
-            payload = bytes(range(256)) * 4
-            form = aiohttp.FormData(quote_fields=False)
-            form.add_field("files", payload, filename="payload.bin")
-            response = await client.session.post(base + job["upload_url"], data=form)
-            assert response.status == 200
-            snapshot = await response.json()
-            runtime = client.server.app["push_runtime"]
-            record = await runtime.store.artifact_record(snapshot["artifact"]["artifact_id"])
-            path = runtime.artifacts.path_for_record(record)
-            data = path.read_bytes()
-            assert struct.unpack_from("<I", data, len(data) - 6)[0] == 0xffffffff
-            assert snapshot["artifact"]["byte_size"] == len(data)
-            assert snapshot["artifact"]["sha256"] == hashlib.sha256(data).hexdigest()
-            with zipfile.ZipFile(path) as archive:
-                assert archive.read("payload.bin") == payload
-        finally:
-            await device.close()
+async def test_job_creation_reports_selected_size_or_count_and_configured_limit(
+    tmp_path, monkeypatch, file_count, total_bytes, expected_error
+):
+    monkeypatch.setenv("MDM_PUSH_MANIFEST_MAX_ENTRIES", "2")
+    monkeypatch.setenv("MDM_PUSH_MANIFEST_MAX_BYTES", "8")
+    async with _push_client(tmp_path) as (client, device_id):
+        response = await _post_job(client, device_id, file_count, total_bytes)
+        assert response.status == 422
+        assert (await response.json())["error"] == expected_error
+
+
+@pytest.mark.parametrize(
+    ("file_count", "total_bytes", "files", "expected_error"),
+    [
+        (
+            2, 0, [("a.bin", b""), ("b.bin", b""), ("c.bin", b"")],
+            "received 3 files, exceeding configured server limit of 2 files",
+        ),
+        (
+            1, 8, [("a.bin", b"123456789")],
+            "received 9 bytes, exceeding configured server limit of 8 bytes",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_upload_reports_received_size_or_count_and_configured_limit(
+    tmp_path, monkeypatch, file_count, total_bytes, files, expected_error
+):
+    monkeypatch.setenv("MDM_PUSH_MANIFEST_MAX_ENTRIES", "2")
+    monkeypatch.setenv("MDM_PUSH_MANIFEST_MAX_BYTES", "8")
+    async with _push_client(tmp_path) as (client, device_id):
+        job = await _create_job(client, device_id, file_count, total_bytes)
+        response = await _upload(client, job, files)
+        assert response.status == 422
+        assert (await response.json())["error"] == expected_error
 
 
 @pytest.mark.asyncio
-async def test_job_upload_packages_folder_without_os_metadata(tmp_path):
-    server._apply_data_dir(str(tmp_path))
-    async with TestClient(TestServer(styly_mdm.create_app())) as client:
-        base = str(client.make_url("/"))[:-1]
-        device_id, device = await _registered_push_device(client.session, base)
-        try:
-            job = await _create_job(client.session, base, device_id)
-            # Browser FormData sends the filename path literally. Disabling aiohttp's
-            # default quote_fields behavior keeps this test transport-equivalent.
-            form = aiohttp.FormData(quote_fields=False)
-            form.add_field("files", b"AAA", filename="myfolder/a.txt")
-            form.add_field("files", b"junk", filename="myfolder/.DS_Store")
-            form.add_field("files", b"literal", filename="myfolder/percent%2Fname.txt")
-            form.add_field("files", b"BBBBB", filename="myfolder/sub/b.txt")
-            response = await client.session.post(base + job["upload_url"], data=form)
+async def test_upload_reports_manifest_metadata_size_and_protocol_limit(
+    tmp_path, monkeypatch
+):
+    assert push_artifacts.MANIFEST_PROTOCOL_MAX_METADATA_BYTES == 16 * 1024 * 1024
+    monkeypatch.setattr(push_artifacts, "MANIFEST_PROTOCOL_MAX_METADATA_BYTES", 64)
+    async with _push_client(tmp_path) as (client, device_id):
+        job = await _create_job(client, device_id, file_count=1, total_bytes=0)
+        response = await _upload(client, job, [("x.bin", b"")])
+        assert response.status == 422
+        # One empty x.bin entry serializes to 125 bytes of compact JSON.
+        assert (await response.json())["error"] == (
+            "manifest metadata size 125 bytes exceeds the protocol limit of 64 bytes"
+        )
 
-            assert response.status == 200
-            snapshot = await response.json()
-            assert snapshot["state"] == "ready"
-            assert snapshot["actual_file_count"] == 3
-            assert snapshot["actual_total_bytes"] == 15
-            runtime = client.server.app["push_runtime"]
-            artifact = await runtime.store.artifact_record(snapshot["artifact"]["artifact_id"])
-            archive_path = runtime.artifacts.path_for_record(artifact)
-            with zipfile.ZipFile(archive_path) as archive:
-                assert archive.namelist() == ["a.txt", "percent%2Fname.txt", "sub/b.txt"]
-                assert archive.read("percent%2Fname.txt") == b"literal"
-        finally:
-            await device.close()
+
+@pytest.mark.asyncio
+async def test_job_upload_publishes_identical_bytes_in_folder_order_without_os_metadata(tmp_path):
+    async with _push_client(tmp_path) as (client, device_id):
+        job = await _create_job(client, device_id)
+        binary = bytes(range(256))
+        response = await _upload(client, job, [
+            ("myfolder/sub/b.bin", binary),
+            ("myfolder/.DS_Store", b"junk"),
+            ("myfolder/percent%2Fname.txt", b"literal"),
+            ("myfolder/a.txt", b"AAA"),
+        ])
+
+        assert response.status == 200
+        snapshot = await response.json()
+        assert snapshot["state"] == "ready"
+        assert snapshot["actual_file_count"] == 3
+        assert snapshot["actual_total_bytes"] == len(binary) + 10
+        runtime = client.server.app["push_runtime"]
+        artifact = await runtime.store.artifact_record(snapshot["artifact"]["artifact_id"])
+        manifest = runtime.artifacts.manifest_path_for_record(artifact).read_bytes()
+        assert artifact["sha256"] == hashlib.sha256(manifest).hexdigest()
+        assert json.loads(manifest)["files"] == [
+            {"path": path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            for path, data in [
+                ("sub/b.bin", binary), ("percent%2Fname.txt", b"literal"), ("a.txt", b"AAA"),
+            ]
+        ]
+        assert runtime.artifacts.path_for_record(artifact).read_bytes() == binary + b"literalAAA"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit_path", ["/".join(["a"] * 128), "/".join(["é" * 127] * 16) + "/" + "a" * 16], ids=["depth", "bytes"])
+async def test_manifest_path_limits_apply_after_stripping_the_picked_folder(tmp_path, limit_path):
+    async with _push_client(tmp_path) as (client, device_id):
+        runtime = client.server.app["push_runtime"]
+        for second in ("picked/ok", "other/ok"):
+            job = await _create_job(client, device_id)
+            response = await _upload(client, job, [("picked/" + limit_path, b"x"), (second, b"x")])
+            result = await response.json()
+            if second == "picked/ok":
+                assert response.status == 200, result
+                record = await runtime.store.artifact_record(result["artifact"]["artifact_id"])
+                manifest = json.loads(runtime.artifacts.manifest_path_for_record(record).read_bytes())
+                assert manifest["files"][0]["path"] == limit_path
+            else:
+                assert response.status == 422
+                assert "protocol limits" in result["error"]
+                snapshot = await runtime.store.get_snapshot(job["job_id"])
+                assert snapshot["state"] == "failed"
+                assert snapshot["artifact"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,status", [
+    ("映" * 85, 200), ("映" * 85 + "a", 422), ("映" * 85 + "/f", 200), ("映" * 85 + "a/f", 422),
+])
+async def test_upload_rejects_a_name_that_headset_storage_cannot_hold(tmp_path, name, status):
+    async with _push_client(tmp_path) as (client, device_id):
+        job = await _create_job(client, device_id)
+        response = await _upload(client, job, [("picked/" + name, b"x"), ("picked/ok", b"x")])
+        result = await response.json()
+        assert response.status == status, result
+        if status == 422:
+            assert "longer than 255 UTF-8 bytes" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_upload_rejects_alias_before_reading_its_body(tmp_path, monkeypatch):
+    read_files = set()
+    read_chunk = aiohttp.BodyPartReader.read_chunk
+
+    async def record_read(part, *args, **kwargs):
+        read_files.add(part.filename)
+        return await read_chunk(part, *args, **kwargs)
+
+    monkeypatch.setattr(aiohttp.BodyPartReader, "read_chunk", record_read)
+    async with _push_client(tmp_path) as (client, device_id):
+        job = await _create_job(client, device_id)
+        names = ["picked/Movie.mp4", "picked/movie.mp4", "picked/later.mp4"]
+        response = await _upload(client, job, [(name, b"movie") for name in names])
+        assert response.status == 422
+        assert "alias" in (await response.json())["error"]
+        assert read_files == {"picked/Movie.mp4"}
+        snapshot = await client.server.app["push_runtime"].store.get_snapshot(job["job_id"])
+        assert snapshot["state"] == "failed"
+        assert snapshot["artifact"] is None
 
 
 @pytest.mark.asyncio
 async def test_job_upload_rejects_traversal_path(tmp_path):
-    server._apply_data_dir(str(tmp_path))
-    async with TestClient(TestServer(styly_mdm.create_app())) as client:
-        base = str(client.make_url("/"))[:-1]
-        device_id, device = await _registered_push_device(client.session, base)
-        try:
-            job = await _create_job(client.session, base, device_id)
-            form = aiohttp.FormData(quote_fields=False)
-            form.add_field("files", b"bad", filename="../outside.txt")
-            response = await client.session.post(base + job["upload_url"], data=form)
-            assert response.status == 422
-            assert "unsafe uploaded path" in (await response.json())["error"]
-            assert not (tmp_path / "outside.txt").exists()
-        finally:
-            await device.close()
+    async with _push_client(tmp_path) as (client, device_id):
+        job = await _create_job(client, device_id)
+        response = await _upload(client, job, [("../outside.txt", b"bad")])
+        assert response.status == 422
+        assert "unsafe uploaded path" in (await response.json())["error"]
+        assert not (tmp_path / "outside.txt").exists()
 
 
 @pytest.mark.asyncio

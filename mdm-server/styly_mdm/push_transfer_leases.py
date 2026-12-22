@@ -21,6 +21,9 @@ class PushTransferLease:
     last_progress: float
     accepted: bool = False
     started: bool = False
+    # A manifest job prepares until its manifest was served or data flows.
+    preparing: bool = False
+    preparation_started: float | None = None
     task: asyncio.Task[Any] | None = None
     transport: Any = None
     claim_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -33,10 +36,14 @@ class PushTransferLeases:
         self._by_key: dict[TransferKey, PushTransferLease] = {}
         self._by_token: dict[str, PushTransferLease] = {}
 
-    def issue(self, key: TransferKey, artifact_id: str) -> PushTransferLease:
+    def issue(
+        self, key: TransferKey, artifact_id: str, *, wait_for_manifest: bool = False,
+    ) -> PushTransferLease:
         self.revoke_now(key)
         token = secrets.token_urlsafe(32)
-        lease = PushTransferLease(key, artifact_id, token, time.monotonic())
+        lease = PushTransferLease(
+            key, artifact_id, token, time.monotonic(), preparing=wait_for_manifest,
+        )
         self._by_key[key] = lease
         self._by_token[token] = lease
         return lease
@@ -50,6 +57,7 @@ class PushTransferLeases:
         lease = self._by_key.get(key)
         if lease is not None and lease.token == token and not lease.accepted:
             lease.accepted = True
+            lease.preparation_started = time.monotonic()
             if not lease.started:
                 lease.last_progress = time.monotonic()
 
@@ -89,7 +97,10 @@ class PushTransferLeases:
                     return "revoked"
             if not lease.started:
                 lease.started = True
-                lease.last_progress = time.monotonic()
+                # A GET must not extend the idle window of an accepted job that prepares offline.
+                if not (lease.preparing and lease.accepted):
+                    lease.last_progress = time.monotonic()
+                    lease.preparation_started = lease.last_progress
             lease.task = task
             lease.transport = transport
             return "claimed"
@@ -98,7 +109,33 @@ class PushTransferLeases:
         if byte_count > 0:
             lease = self._by_token.get(token)
             if lease is not None:
+                # A data response can win the race with the manifest handler's final
+                # callback. Once blob bytes flow, preparation is complete.
+                lease.preparing = False
                 lease.last_progress = time.monotonic()
+
+    def manifest_ready(self, token: str) -> None:
+        lease = self._by_token.get(token)
+        if lease is not None and lease.preparing:
+            lease.preparing = False
+            lease.last_progress = time.monotonic()
+
+    def idle_seconds_remaining(
+        self, lease: PushTransferLease, preparation_timeout: float, *, connected: bool,
+    ) -> float:
+        """Apply the idle window, plus a fixed cap while a manifest job prepares.
+
+        Preparation sends no bytes, so an open management connection counts as
+        progress until the cap. An offline device gets only the usual idle window.
+        The cap starts at acceptance or, until then, at the first GET.
+        """
+        now = time.monotonic()
+        capped = float("inf")
+        if lease.preparing and lease.preparation_started is not None:
+            if connected:
+                lease.last_progress = now
+            capped = preparation_timeout - (now - lease.preparation_started)
+        return min(capped, TRANSFER_IDLE_SECONDS - (now - lease.last_progress))
 
     def unclaim(self, token: str, task: asyncio.Task[Any]) -> None:
         lease = self._by_token.get(token)
