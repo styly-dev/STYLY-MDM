@@ -31,6 +31,10 @@ The server starts on port **7070** and prints its LAN IP addresses. Open
 `http://<server-ip>:7070` in a browser for the web console. Devices on the LAN
 discover the server automatically via UDP broadcast (port **7071**).
 
+On Windows, the server automatically uses buffered file transfers so APKs
+larger than 2 GiB can download without setting `AIOHTTP_NOSENDFILE` manually.
+The APK upload limit remains 4 GiB.
+
 ## Configuration
 
 A command-line flag overrides the corresponding environment variable.
