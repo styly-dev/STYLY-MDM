@@ -41,6 +41,7 @@ STYLY-MDM currently supports PICO devices (PICO OS with Business Mode). Support 
 - Python 3.10 or later
 - PICO HMD running PICO OS with Business Mode enabled
 - The MDM client APK installed on each HMD (see the [Developer Guide](docs/DEVELOPMENT.md) to build it)
+- ADB access to each HMD (USB or network) for the one-time permission grants in [Grant permissions over ADB](#grant-permissions-over-adb)
 
 ### 1. Start the Control Server
 
@@ -119,7 +120,49 @@ The **data directory** holds everything the server persists: uploaded APKs (`apk
 
 > **Getting the APK.** A released server already holds a matching signed client APK, and the web console's top bar offers it as a **⬇ Client APK v`<version>`** download link — so you can grab the APK for sideloading straight from the console, without visiting this repository's releases page. The link is hidden when the server has no client APK (a from-source run that has never had one uploaded).
 
-Install the MDM client APK on the HMD (see the [Developer Guide](docs/DEVELOPMENT.md) for build and install instructions), then:
+Install the MDM client APK on the HMD (see the [Developer Guide](docs/DEVELOPMENT.md) for build and install instructions).
+
+#### Grant permissions over ADB
+
+Run these once per headset after installing the APK and before first launching the client. The package name is `com.styly.mdmclient` (prod and dev builds share it).
+
+**Storage — required on every headset** (APK install, file Push/Sync, reading the Device-ID-Provider ID image):
+
+```bash
+# API 30+ (Android 11+)
+adb shell appops set --uid com.styly.mdmclient MANAGE_EXTERNAL_STORAGE allow
+
+# API 29 (Android 10) — this app-op does not exist there
+adb shell pm grant com.styly.mdmclient android.permission.READ_EXTERNAL_STORAGE
+```
+
+On API 30+ you can instead toggle **All files access** for the app in the headset's app settings, or tap **Grant All Files Access** in the client's Settings screen.
+
+**Managed Wi-Fi in configuration packages — only if you use it** (PICO 4 Ultra Enterprise, Android 13+):
+
+```bash
+adb shell pm grant com.styly.mdmclient android.permission.ACCESS_FINE_LOCATION
+adb shell pm grant com.styly.mdmclient android.permission.ACCESS_COARSE_LOCATION
+adb shell pm grant com.styly.mdmclient android.permission.ACCESS_BACKGROUND_LOCATION
+adb shell appops set com.styly.mdmclient SYSTEM_ALERT_WINDOW allow
+adb shell pm grant com.styly.mdmclient android.permission.DUMP
+```
+
+Also turn on **Location** in the headset's system settings (not an ADB step). Without `DUMP` the headset reports `DUMP_PERMISSION_MISSING` and cannot apply managed Wi-Fi profiles. See [Wi-Fi provisioning](docs/WIFI_SETTINGS.md#provisioning).
+
+**Developer options menu — optional**, only if a configuration package manages this setting (without it the item reports `PERMISSION_DENIED`):
+
+```bash
+adb shell pm grant --user 0 com.styly.mdmclient android.permission.WRITE_SECURE_SETTINGS
+```
+
+**Close All Tabs** (optional) additionally needs network debugging enabled on each headset and authorized for the server's ADB; see [browser setup](docs/DEVELOPMENT.md#headset-browser-controls).
+
+Grants survive in-place updates, including client self-update. Re-run them after uninstalling and reinstalling the client (for example, to switch signing keys).
+
+To check: the client's Settings screen shows the All files access status, and **Permissions → Wi-Fi configuration** on the headset shows each Wi-Fi grant and the Location switch. Full reference: [MDM Client Permissions](docs/DEVELOPMENT.md#mdm-client-permissions).
+
+Then connect the client:
 
 1. Launch **STYLY-MDM Client** on the HMD.
 2. Choose the connection mode:
@@ -209,10 +252,10 @@ or reboot — no reinstall needed. Missing or invalid values fall back to the de
 
 Uploaded APKs are stored under `<data-dir>/apks/` (the data directory defaults to the directory the server is started from; see the configuration table above) and served to devices over the LAN. The MDM client downloads the APK and calls PICO Business SDK's silent install API, so Business Mode and the high-risk API manifest tag are required.
 
-> **All-files access is required.** The PICO ToBService runs as a separate system-user process, so it cannot read APKs from the app's scoped storage — the client must write them to shared storage (`/sdcard/Download/styly-mdm/`). The client therefore declares `MANAGE_EXTERNAL_STORAGE`, which must be granted once per device. Grant it during provisioning with:
+> **All-files access is required.** The PICO ToBService runs as a separate system-user process, so it cannot read APKs from the app's scoped storage — the client must write them to shared storage (`/sdcard/Download/styly-mdm/`). The client therefore declares `MANAGE_EXTERNAL_STORAGE`, which must be granted once per device (see [Grant permissions over ADB](#grant-permissions-over-adb)). Grant it during provisioning with:
 >
 > ```bash
-> adb shell appops set com.styly.mdmclient MANAGE_EXTERNAL_STORAGE allow
+> adb shell appops set --uid com.styly.mdmclient MANAGE_EXTERNAL_STORAGE allow
 > ```
 >
 > (or toggle **All files access** for the app in the headset's app settings). The client's own settings screen also shows the current grant status and a **Grant All Files Access** button that opens this settings page. Without it, installs fail with `pbsControlAPPManger returned 102: APK does not exist`.
