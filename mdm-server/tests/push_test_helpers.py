@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from styly_mdm.push_artifacts import ArtifactStore
 from styly_mdm.push_job_manager import PushJobManager
@@ -179,6 +181,20 @@ async def completed(manager, root, *, legacy_zip=False):
         conn.execute("INSERT INTO push_device_fences(device_id,blocking_job_id,blocking_attempt,protocol_mode,reason,created_at,updated_at) VALUES ('unknown',?,1,'job_v1','timeout',1,1)", (job_id,))
     await manager.store._call(settle)
     return await manager.get_snapshot(job_id)
+
+
+@asynccontextmanager
+async def artifact_server(runtime):
+    """Serve the data and manifest routes of a runtime on a loopback port."""
+    app = web.Application()
+    app.router.add_get("/artifacts/{artifact_id}/manifest", runtime.manifest_handler)
+    app.router.add_get("/artifacts/{artifact_id}", runtime.artifact_handler)
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        yield server
+    finally:
+        await server.close()
 
 
 class Ws:

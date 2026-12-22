@@ -1,7 +1,6 @@
 import asyncio
 import hashlib
 import uuid
-from contextlib import asynccontextmanager
 
 import aiohttp
 import pytest
@@ -17,20 +16,10 @@ from styly_mdm.push_scheduler import PushScheduler
 from styly_mdm.push_runtime import PushRuntime
 from styly_mdm.push_transfer_leases import PushTransferLeases
 from styly_mdm.transfer_registry import TransferKey
-from push_test_helpers import CAPS, operator_runtime, publish_manifest, seed_legacy_zip
+from push_test_helpers import (
+    CAPS, artifact_server, operator_runtime, publish_manifest, seed_legacy_zip,
+)
 from server_test_helpers import reset_server_state
-
-
-@asynccontextmanager
-async def _artifact_server(runtime):
-    app = web.Application()
-    app.router.add_get("/artifacts/{artifact_id}", runtime.artifact_handler)
-    server = TestServer(app)
-    await server.start_server()
-    try:
-        yield server
-    finally:
-        await server.close()
 
 
 @pytest.fixture
@@ -141,7 +130,7 @@ async def test_artifact_http_range_etag_and_head(artifact_runtime):
 @pytest.mark.asyncio
 async def test_artifact_http_requires_a_scoped_lease(artifact_runtime):
     runtime, artifact_id, _digest, _payload = artifact_runtime
-    async with _artifact_server(runtime) as server:
+    async with artifact_server(runtime) as server:
         async with aiohttp.ClientSession() as client:
             url = f"http://{server.host}:{server.port}/artifacts/{artifact_id}"
             key = TransferKey("push", "D1", "job", 1)
@@ -187,7 +176,7 @@ async def test_artifact_http_range_reconnect_replaces_busy_lease(artifact_runtim
 
     runtime._serve_artifact = blocked_serve
     old_writer = None
-    async with _artifact_server(runtime) as server:
+    async with artifact_server(runtime) as server:
         old_reader, old_writer = await asyncio.open_connection(server.host, server.port)
         try:
             old_writer.write(
@@ -441,7 +430,7 @@ async def test_artifact_http_rejects_bytes_with_wrong_size(artifact_runtime):
     runtime, artifact_id, _digest, payload = artifact_runtime
     (runtime.artifacts.artifact_root / f"{artifact_id}.zip").write_bytes(payload[:4])
     lease = runtime.leases.issue(TransferKey("push", "D1", "job", 1), artifact_id).token
-    async with _artifact_server(runtime) as server:
+    async with artifact_server(runtime) as server:
         async with aiohttp.ClientSession() as client:
             url = f"http://{server.host}:{server.port}/artifacts/{artifact_id}?lease={lease}"
             response = await asyncio.wait_for(client.get(url), timeout=2)
@@ -470,7 +459,7 @@ async def test_manifest_data_range_crosses_large_byte_offsets(artifact_runtime, 
     ))
     key = TransferKey("push", "D1", "job", 1)
     token = runtime.leases.issue(key, artifact_id).token
-    async with _artifact_server(runtime) as server, aiohttp.ClientSession() as client:
+    async with artifact_server(runtime) as server, aiohttp.ClientSession() as client:
         url = server.make_url(f"/artifacts/{artifact_id}?lease={token}")
         for delta in (-1, 0, 1):
             offset = boundary + delta

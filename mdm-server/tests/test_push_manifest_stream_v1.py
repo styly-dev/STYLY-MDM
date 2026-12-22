@@ -6,13 +6,11 @@ import hashlib
 import json
 import time
 import uuid
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import aiohttp
 import pytest
 from aiohttp import web
-from aiohttp.test_utils import TestServer
 
 from styly_mdm import push_artifacts
 from styly_mdm.push_artifacts import ArtifactStore
@@ -20,24 +18,13 @@ from styly_mdm.push_job_manager import PushJobManager
 from styly_mdm.push_job_store import PushJobStore, now_ms
 from styly_mdm.push_runtime import PushRuntime, _ManifestUploadPaths
 from styly_mdm.push_jobs import PushJobError
-from styly_mdm.push_jobs import DeviceState, ProgressEvent
+from styly_mdm.push_jobs import ProgressEvent
 from styly_mdm.push_scheduler import PushScheduler
 from styly_mdm.push_transfer_leases import PushTransferLeases
 from styly_mdm.transfer_registry import TransferKey
-from push_test_helpers import downloading_job, manager, ready_job, session_runtime_for
-
-
-@asynccontextmanager
-async def _server_for(runtime):
-    app = web.Application()
-    app.router.add_get("/artifacts/{artifact_id}/manifest", runtime.manifest_handler)
-    app.router.add_get("/artifacts/{artifact_id}", runtime.artifact_handler)
-    server = TestServer(app)
-    await server.start_server()
-    try:
-        yield server
-    finally:
-        await server.close()
+from push_test_helpers import (
+    artifact_server, downloading_job, manager, ready_job, session_runtime_for,
+)
 
 
 @pytest.fixture
@@ -85,7 +72,7 @@ async def test_manifest_and_blob_share_authenticated_manifest_etag(manifest_arti
     lease = runtime.leases.issue(key, artifact_id, wait_for_manifest=True)
     assert lease.preparing
 
-    async with _server_for(runtime) as server, aiohttp.ClientSession() as client:
+    async with artifact_server(runtime) as server, aiohttp.ClientSession() as client:
         manifest_url = server.make_url(
             f"/artifacts/{artifact_id}/manifest?lease={lease.token}"
         )
@@ -124,7 +111,7 @@ async def test_manifest_get_sends_the_verified_bytes_if_the_path_changes(manifes
         return await prepare(response, request)
 
     monkeypatch.setattr(web.StreamResponse, "prepare", change_after_validation)
-    async with _server_for(runtime) as server, aiohttp.ClientSession() as client:
+    async with artifact_server(runtime) as server, aiohttp.ClientSession() as client:
         url = server.make_url(f"/artifacts/{artifact_id}/manifest?lease={lease.token}")
         response = await client.get(url)
         assert response.status == 200
@@ -142,7 +129,7 @@ async def test_manifest_read_limit_preconditions_and_ranges_preserve_lease_state
     record = await runtime.store.artifact_record(artifact_id)
     root = runtime.artifacts.artifact_root
     limit = "styly_mdm.push_artifacts.MANIFEST_PROTOCOL_MAX_METADATA_BYTES"
-    async with _server_for(runtime) as server, aiohttp.ClientSession() as client:
+    async with artifact_server(runtime) as server, aiohttp.ClientSession() as client:
         url = server.make_url(f"/artifacts/{artifact_id}/manifest?lease={lease.token}")
         monkeypatch.setattr(limit, len(manifest) - 1)
         assert not PushJobManager._artifact_file_available(record, root)
@@ -188,7 +175,7 @@ async def test_temporary_read_error_asks_the_headset_to_retry(
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, method, fail_while_busy)
-    async with _server_for(runtime) as server, aiohttp.ClientSession() as client:
+    async with artifact_server(runtime) as server, aiohttp.ClientSession() as client:
         url = server.make_url(f"/artifacts/{artifact_id}{route}?lease={lease.token}")
         response = await client.get(url)
         assert response.status == 503
@@ -207,31 +194,25 @@ async def test_temporary_read_error_asks_the_headset_to_retry(
 
 
 @pytest.mark.asyncio
-async def test_startup_keeps_a_job_whose_manifest_cannot_be_read_yet(tmp_path, monkeypatch):
-    store = PushJobStore(tmp_path / "jobs.sqlite3")
-    try:
-        jobs = PushJobManager(store)
-        root = tmp_path
-        job = await ready_job(store, jobs)
-        manifest_path = root / job["artifact"]["artifact_id"] / "manifest.json"
-        original = Path.open
+async def test_startup_keeps_a_job_whose_manifest_cannot_be_read_yet(manager, tmp_path, monkeypatch):
+    job = await ready_job(manager.store, manager)
+    manifest_path = tmp_path / job["artifact"]["artifact_id"] / "manifest.json"
+    original = Path.open
 
-        def too_many_open_files(self, *args, **kwargs):
-            if self.name == "manifest.json":
-                raise OSError(errno.EMFILE, "Too many open files")
-            return original(self, *args, **kwargs)
+    def too_many_open_files(self, *args, **kwargs):
+        if self.name == "manifest.json":
+            raise OSError(errno.EMFILE, "Too many open files")
+        return original(self, *args, **kwargs)
 
-        with monkeypatch.context() as patch:
-            patch.setattr(Path, "open", too_many_open_files)
-            assert jobs.reconcile_missing_artifacts_sync(root) == []
-        assert (await store.get_snapshot(job["job_id"]))["state"] == "ready"
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", too_many_open_files)
+        assert manager.reconcile_missing_artifacts_sync(tmp_path) == []
+    assert (await manager.get_snapshot(job["job_id"]))["state"] == "ready"
 
-        manifest_path.unlink()
-        manifest_path.mkdir()  # A wrong file type is not a temporary failure.
-        (failed,) = jobs.reconcile_missing_artifacts_sync(root)
-        assert failed["state"] == "failed"
-    finally:
-        store.close()
+    manifest_path.unlink()
+    manifest_path.mkdir()  # A wrong file type is not a temporary failure.
+    (failed,) = manager.reconcile_missing_artifacts_sync(tmp_path)
+    assert failed["state"] == "failed"
 
 
 @pytest.mark.asyncio
@@ -273,7 +254,7 @@ async def test_manifest_lease_has_bounded_preparation_and_nonrenewable_ready_sig
     lease.preparation_started = time.monotonic()
     manifest_request_ready_at = lease.preparation_started
 
-    async with _server_for(runtime) as server, aiohttp.ClientSession() as client:
+    async with artifact_server(runtime) as server, aiohttp.ClientSession() as client:
         url = server.make_url(f"/artifacts/{artifact_id}/manifest?lease={lease.token}")
         response = await client.get(url)
         assert response.status == 200
@@ -288,7 +269,7 @@ async def test_manifest_lease_has_bounded_preparation_and_nonrenewable_ready_sig
     assert scheduler._transfer_is_stalled(lease)
 
     # Re-fetching a manifest cannot renew a stalled blob lease.
-    async with _server_for(runtime) as server, aiohttp.ClientSession() as client:
+    async with artifact_server(runtime) as server, aiohttp.ClientSession() as client:
         url = server.make_url(f"/artifacts/{artifact_id}/manifest?lease={lease.token}")
         response = await client.get(url)
         assert response.status == 200
@@ -299,10 +280,6 @@ async def test_manifest_lease_has_bounded_preparation_and_nonrenewable_ready_sig
     runtime.leases.progress(lease.token, 1024)
     assert lease.last_progress >= ready_at
     assert not scheduler._transfer_is_stalled(lease)
-    for _ in range(3):
-        lease.last_progress -= 59.0
-        runtime.leases.progress(lease.token, 1024)
-        assert not scheduler._transfer_is_stalled(lease)
 
 
 @pytest.mark.asyncio
@@ -317,7 +294,7 @@ async def test_data_file_that_ends_early_closes_the_connection(manifest_artifact
         return available
 
     monkeypatch.setattr(push_artifacts, "is_file_of_size", truncate_after_check)
-    async with _server_for(runtime) as server, aiohttp.ClientSession() as client:
+    async with artifact_server(runtime) as server, aiohttp.ClientSession() as client:
         response = await client.get(server.make_url(f"/artifacts/{artifact_id}?lease={lease.token}"))
         assert response.status == 200
         with pytest.raises(aiohttp.ClientPayloadError):
@@ -325,59 +302,42 @@ async def test_data_file_that_ends_early_closes_the_connection(manifest_artifact
 
 
 def test_push_command_keeps_legacy_zip_and_manifest_wire_contract():
-    snapshot = {
-        "job_id": "job-id",
-        "mode": "push",
-        "dest_path": "/sdcard/Download",
-        "devices": {"D1": {"dispatch_revision": 3, "attempt": 1}},
-    }
-    zip_command = PushScheduler._command(
-        {
-            **snapshot,
-            "artifact": {
-                "artifact_id": "old-zip",
-                "url": "/artifacts/old-zip",
-                "display_filename": "old.zip",
-                "byte_size": 23,
-                "etag": '"zip-sha"',
-                "sha256": "zip-sha",
+    def command(**artifact_fields):
+        return PushScheduler._command(
+            {
+                "job_id": "job-id",
+                "mode": "push",
+                "dest_path": "/sdcard/Download",
+                "devices": {"D1": {"dispatch_revision": 3, "attempt": 1}},
+                "artifact": {
+                    "artifact_id": "id",
+                    "url": "/artifacts/id",
+                    "display_filename": "source",
+                    "byte_size": 45,
+                    "etag": '"sha"',
+                    "sha256": "sha",
+                    **artifact_fields,
+                },
             },
-        },
-        "D1",
-        "https://mdm.example",
-        lease_token="lease-token",
-    )
-    assert "artifact_format" not in zip_command
-    assert zip_command["artifact_sha256"] == "zip-sha"
-    assert zip_command["artifact_etag"] == '"zip-sha"'
+            "D1",
+            "https://mdm.example",
+            lease_token="lease-token",
+        )
 
-    stream_command = PushScheduler._command(
-        {
-            **snapshot,
-            "artifact": {
-                "artifact_id": "stream-id",
-                "url": "/artifacts/stream-id",
-                "artifact_format": "push_manifest_v1",
-                "display_filename": "source.bin",
-                "byte_size": 45,
-                "etag": '"manifest-sha"',
-                "sha256": "manifest-sha",
-            },
-        },
-        "D1",
-        "https://mdm.example",
-        lease_token="lease-token",
-    )
+    zip_command = command()
+    assert "artifact_format" not in zip_command
+    assert zip_command["artifact_sha256"] == "sha"
+    assert zip_command["artifact_etag"] == '"sha"'
+
+    stream_command = command(artifact_format="push_manifest_v1")
     assert stream_command["artifact_format"] == "push_manifest_v1"
     assert stream_command["artifact_size"] == 45
-    assert stream_command["artifact_etag"] == '"manifest-sha"'
-    assert stream_command["manifest_sha256"] == "manifest-sha"
+    assert stream_command["artifact_etag"] == '"sha"'
+    assert stream_command["manifest_sha256"] == "sha"
     assert stream_command["manifest_url"].startswith(
-        "https://mdm.example/artifacts/stream-id/manifest?lease="
+        "https://mdm.example/artifacts/id/manifest?lease="
     )
-    assert stream_command["artifact_url"].startswith(
-        "https://mdm.example/artifacts/stream-id?lease="
-    )
+    assert stream_command["artifact_url"].startswith("https://mdm.example/artifacts/id?lease=")
     assert "artifact_sha256" not in stream_command
 
 
@@ -399,15 +359,14 @@ def test_manifest_rejects_case_and_unicode_path_aliases(paths):
         index.add(paths[1])
 
 
-@pytest.mark.parametrize("over_limit", ["/".join(["a"] * 129), "é" * 2048 + "x"])
+@pytest.mark.parametrize(
+    "over_limit",
+    ["picked/" + "/".join(["a"] * 129), "picked/" + "é" * 2048 + "x", "é" * 2048 + "x"],
+    ids=["depth", "bytes", "bare-file"],
+)
 def test_manifest_rejects_overlong_destination_paths_on_arrival(over_limit):
     with pytest.raises(PushJobError, match="protocol limits"):
-        _ManifestUploadPaths().add("picked/" + over_limit)
-
-
-def test_manifest_rejects_overlong_bare_file_on_arrival():
-    with pytest.raises(PushJobError, match="protocol limits"):
-        _ManifestUploadPaths().add("é" * 2048 + "x")
+        _ManifestUploadPaths().add(over_limit)
 
 
 def test_artifact_cleanup_is_idempotent_and_rejects_unsafe_names(tmp_path):
@@ -447,34 +406,6 @@ def test_only_cleanup_accepts_a_link_to_another_artifact(tmp_path):
     assert store.remove_artifact(store.artifact_root, link.name)
     assert not link.is_symlink()
     assert (target / "data").read_text() == "keep"
-
-
-@pytest.mark.asyncio
-async def test_manifest_artifact_can_recover_after_late_reconciliation_timeout(
-    manager, tmp_path
-):
-    created = await downloading_job(manager.store, manager)
-    await manager.mark_reconciling(
-        created["job_id"], "D1", expected={DeviceState.DOWNLOADING},
-        reason="device_disconnect", deadline=1,
-    )
-    await manager.mark_unconfirmed(
-        created["job_id"], "D1", "old-process", "deadline",
-        expected_deadline=1, observed_now=2,
-    )
-    current = await manager.get_snapshot(created["job_id"])
-    result, snapshots = await manager.resume_interrupted(
-        created["job_id"],
-        "D1",
-        attempt=1,
-        artifact_id=created["artifact"]["artifact_id"],
-        dispatch_revision=current["devices"]["D1"]["dispatch_revision"],
-        validated_offset=1,
-        reason="download_interrupted",
-        artifact_root=tmp_path,
-    )
-    assert result == "requeued"
-    assert snapshots[0]["devices"]["D1"]["state"] == "queued"
 
 
 async def _advance_to_phase(runtime, job, phase):

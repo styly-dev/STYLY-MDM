@@ -63,7 +63,7 @@ class ManifestStreamReceiverTest {
         val extra = File(destination, "extra.bin").apply { writeText("remove") }
         val (result, requestCount) = manifest.runFresh(destination, deleteExtras = true)
 
-        assertEquals("success", result.status)
+        assertEquals(result.detail, "success", result.status)
         assertTrue(File(destination, "empty.bin").isFile)
         assertEquals(0L, File(destination, "empty.bin").length())
         assertTrue(File(destination, "nested/empty.bin").isFile)
@@ -95,22 +95,6 @@ class ManifestStreamReceiverTest {
 
         assertEquals(result.detail, "success", result.status)
         assertArrayEquals(content, File(destination, path).readBytes())
-    }
-
-    @Test
-    fun `manifest rejects paths that alias through ancestor casing`() {
-        // The second pair differs only in the folder name.
-        for (alias in listOf("a/F", "a/g")) {
-            val manifest = manifest("A/f" to "one".toByteArray(), alias to "two".toByteArray())
-            val destination = tmp.newFolder()
-            val existing = File(destination, "keep").apply { writeText("keep") }
-            val (result, requestCount) = manifest.runFresh(destination, deleteExtras = true)
-
-            assertEquals("fail", result.status)
-            assertEquals("validation_failed", result.failureCode)
-            assertEquals("keep", existing.readText())
-            assertEquals(1, requestCount)
-        }
     }
 
     @Test
@@ -188,9 +172,11 @@ class ManifestStreamReceiverTest {
     }
 
     @Test
-    fun `manifest rejects unsafe paths and file directory conflicts in either order before receipt`() {
+    fun `manifest rejects unsafe paths, case aliases and file directory conflicts in either order before receipt`() {
         val cases = listOf(
             "a" to "a/b", "a/b" to "a", "a/b" to "a\\b", "a/b" to "a/b",
+            // The second alias differs only in the folder name.
+            "A/f" to "a/F", "A/f" to "a/g",
             "ok" to "/absolute", "ok" to "\\root", "ok" to "", "ok" to "a/",
             "ok" to "a/../b", "ok" to "a//b", "ok" to "a/./b", "ok" to ("a/".repeat(128) + "b"),
         )
@@ -204,17 +190,26 @@ class ManifestStreamReceiverTest {
     }
 
     @Test
-    fun `manifest rejects weak or changed ETags and encoded responses before reading the blob`() {
+    fun `manifest rejects weak or changed ETags, encoded responses and changed bytes before reading the blob`() {
         val manifest = manifest("a" to byteArrayOf(1))
         val etag = manifest.etag
-        val headers = listOf("ETag: W/$etag", "ETag: \"other\"", "ETag: $etag\r\nContent-Encoding: gzip")
-        for ((index, header) in headers.withIndex()) {
-            val reply = response("HTTP/1.1 200 OK\r\nContent-Length: ${manifest.bytes.size}\r\n$header", manifest.bytes)
-            TestHttpServer(listOf(reply)).use { server ->
+        val replies = listOf(
+            "ETag: W/$etag" to manifest.bytes,
+            "ETag: \"other\"" to manifest.bytes,
+            "ETag: $etag\r\nContent-Encoding: gzip" to manifest.bytes,
+            "ETag: $etag" to "changed".toByteArray(),
+        )
+        for ((index, reply) in replies.withIndex()) {
+            val (header, body) = reply
+            TestHttpServer(listOf(response("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\n$header", body))).use { server ->
                 val destination = tmp.newFolder("identity-target-$index")
+                val old = File(destination, "a").apply { writeText("old") }
+                val events = mutableListOf<String>()
                 val result = worker(tmp.newFolder("identity-work-$index"), { destination })
-                    .execute(manifest.commandFor(server.url), workerCallbacks()).completedResult()
-                assertEquals(header, "artifact_identity_mismatch", result.failureCode)
+                    .execute(manifest.commandFor(server.url), workerCallbacks(events)).completedResult()
+                assertEquals("case $index", "artifact_identity_mismatch", result.failureCode)
+                assertEquals("old", old.readText())
+                assertFalse("before_apply" in events)
                 assertEquals(1, server.requests.size)
             }
         }
@@ -317,7 +312,7 @@ class ManifestStreamReceiverTest {
         val sharedName = target.exists()
         val (result, _) = manifest.runFresh(destination, content, deleteExtras = true)
 
-        assertEquals("success", result.status)
+        assertEquals(result.detail, "success", result.status)
         assertArrayEquals(content, target.readBytes())
         assertFalse(extra.exists())
         assertEquals(if (sharedName) 1 else 2, result.deleted)
@@ -465,46 +460,26 @@ class ManifestStreamReceiverTest {
     }
 
     @Test
-    fun `manifest request retries after an interrupted response body`() {
+    fun `manifest request retries after an interrupted body and temporary server read errors`() {
         val content = "blob".toByteArray()
         val manifest = manifest("video" to content)
         val truncatedManifest = response(
             "HTTP/1.1 200 OK\r\nContent-Length: ${manifest.bytes.size + 10}\r\nETag: ${manifest.etag}",
             manifest.bytes,
         )
-        var retries = 0
-        val destination = File(tmp.root, "retry-manifest-destination")
-        TestHttpServer(listOf(truncatedManifest, manifest.response, manifest.blobResponse(content))).use { server ->
-            val command = manifest.commandFor(server.url)
-            val result = worker(
-                tmp.newFolder("retry-manifest-work"),
-                destinationProvider = { destination },
-                retryDelay = { retries++ },
-            )
-                .execute(command, workerCallbacks()).completedResult()
-
-            assertEquals(result.detail, "success", result.status)
-            assertEquals(1, retries)
-            assertArrayEquals(content, File(destination, "video").readBytes())
-            assertEquals(3, server.requests.size)
-        }
-    }
-
-    @Test
-    fun `manifest request retries after a temporary server read error`() {
-        val content = "blob".toByteArray()
-        val manifest = manifest("video" to content)
         val busy = response("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0")
         val retries = mutableListOf<Long>()
         val destination = tmp.newFolder()
-        val responses = listOf(busy, busy, manifest.response, busy, manifest.blobResponse(content))
+        val responses = listOf(truncatedManifest, busy, manifest.response, busy, manifest.blobResponse(content))
         TestHttpServer(responses).use { server ->
             val result = worker(tmp.newFolder(), { destination }, retryDelay = { retries += it })
                 .execute(manifest.commandFor(server.url), workerCallbacks()).completedResult()
 
             assertEquals(result.detail, "success", result.status)
+            // The backoff grows across manifest failures and starts over for the blob.
             assertEquals(listOf(1_000L, 2_000L, 1_000L), retries)
             assertArrayEquals(content, File(destination, "video").readBytes())
+            assertEquals(responses.size, server.requests.size)
         }
     }
 
@@ -570,7 +545,7 @@ class ManifestStreamReceiverTest {
             destinationProvider = { tmp.root },
             storageOutputFactory = { file, append ->
                 if (failing) {
-                    org.junit.Assume.assumeTrue("host cannot deny reads", metadata.setReadable(false, false) && !metadata.canRead())
+                    metadata.setReadable(false, false)
                     throw java.io.IOException("Too many open files")
                 }
                 FileOutputStream(file, append)
@@ -581,6 +556,9 @@ class ManifestStreamReceiverTest {
             val command = manifest.commandFor(server.url)
             manifest.seedDownload(work, command)
             File(work, "staging/video").writeBytes(content.copyOfRange(0, 3))
+            // Check on the test thread: the worker reports a failed assumption as a failed job.
+            org.junit.Assume.assumeTrue("host cannot deny reads", metadata.setReadable(false, false) && !metadata.canRead())
+            assertTrue(metadata.setReadable(true))
             try {
                 assertEquals("storage_write_failed", receiver.execute(command, workerCallbacks()).interruptedOutcome().reason)
             } finally {
@@ -1271,26 +1249,9 @@ class ManifestStreamReceiverTest {
     }
 
     @Test
-    fun `manifest hash and resumed blob etag are checked before destination changes`() {
+    fun `resumed blob etag is checked before destination changes`() {
         val content = "new".toByteArray()
         val manifest = manifest("video" to content)
-        val actualHash = manifest.hash
-        val badHash = "b".repeat(64).takeUnless { it == actualHash } ?: "c".repeat(64)
-        val destination = tmp.newFolder("bad-manifest-destination")
-        val old = File(destination, "video").apply { writeText("old") }
-        val events = mutableListOf<String>()
-        TestHttpServer(listOf(successfulHttpResponse(manifest.bytes, "\"$badHash\""))).use { server ->
-            val badCommand = manifest.commandFor(server.url, expectedHash = badHash)
-            val result = worker(tmp.newFolder("bad-manifest-work"), destinationProvider = { destination })
-                .execute(badCommand, workerCallbacks(events, beforeApply = { events += "apply"; true }))
-                .completedResult()
-            assertEquals("fail", result.status)
-            assertEquals("artifact_identity_mismatch", result.failureCode)
-            assertEquals("old", old.readText())
-            assertFalse("apply" in events)
-            assertEquals(1, server.requests.size)
-        }
-
         val work = File(tmp.root, "resumed-etag-work")
         val resumedDestination = tmp.newFolder("resumed-etag-destination")
         val resumedOld = File(resumedDestination, "video").apply { writeText("old") }
@@ -1306,7 +1267,7 @@ class ManifestStreamReceiverTest {
             assertEquals("fail", result.status)
             assertEquals("artifact_identity_mismatch", result.failureCode)
             assertTrue(server.requests.last().contains("Range: bytes=1-"))
-            assertTrue(server.requests.last().contains("If-Match: \"$actualHash\""))
+            assertTrue(server.requests.last().contains("If-Match: ${manifest.etag}"))
             assertEquals(content[0], File(work, "staging/video").readBytes()[0])
             assertEquals("old", resumedOld.readText())
         }

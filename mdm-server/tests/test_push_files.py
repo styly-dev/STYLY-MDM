@@ -184,49 +184,19 @@ async def test_upload_reports_manifest_metadata_size_and_protocol_limit(
         job = await _create_job(client, device_id, file_count=1, total_bytes=0)
         response = await _upload(client, job, [("x.bin", b"")])
         assert response.status == 422
-
-        manifest = json.dumps(
-            {"version": 1, "files": [{
-                "path": "x.bin",
-                "size": 0,
-                "sha256": hashlib.sha256(b"").hexdigest(),
-            }]},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
+        # One empty x.bin entry serializes to 125 bytes of compact JSON.
         assert (await response.json())["error"] == (
-            f"manifest metadata size {len(manifest):,} bytes exceeds the protocol "
-            "limit of 64 bytes"
+            "manifest metadata size 125 bytes exceeds the protocol limit of 64 bytes"
         )
 
 
 @pytest.mark.asyncio
-async def test_job_publishes_identical_payload_and_pins_ordered_manifest(tmp_path):
+async def test_job_upload_publishes_identical_bytes_in_folder_order_without_os_metadata(tmp_path):
     async with _push_client(tmp_path) as (client, device_id):
         job = await _create_job(client, device_id)
-        payload = bytes(range(256)) * 4
-        response = await _upload(client, job, [("payload.bin", payload)])
-        assert response.status == 200
-        snapshot = await response.json()
-        runtime = client.server.app["push_runtime"]
-        record = await runtime.store.artifact_record(snapshot["artifact"]["artifact_id"])
-        path = runtime.artifacts.path_for_record(record)
-        data = path.read_bytes()
-        assert data == payload
-        manifest = runtime.artifacts.manifest_path_for_record(record).read_bytes()
-        assert record["sha256"] == hashlib.sha256(manifest).hexdigest()
-        assert json.loads(manifest)["files"] == [{
-            "path": "payload.bin", "size": len(payload),
-            "sha256": hashlib.sha256(payload).hexdigest(),
-        }]
-
-
-@pytest.mark.asyncio
-async def test_job_upload_preserves_folder_order_without_os_metadata(tmp_path):
-    async with _push_client(tmp_path) as (client, device_id):
-        job = await _create_job(client, device_id)
+        binary = bytes(range(256))
         response = await _upload(client, job, [
-            ("myfolder/sub/b.txt", b"BBBBB"),
+            ("myfolder/sub/b.bin", binary),
             ("myfolder/.DS_Store", b"junk"),
             ("myfolder/percent%2Fname.txt", b"literal"),
             ("myfolder/a.txt", b"AAA"),
@@ -236,17 +206,18 @@ async def test_job_upload_preserves_folder_order_without_os_metadata(tmp_path):
         snapshot = await response.json()
         assert snapshot["state"] == "ready"
         assert snapshot["actual_file_count"] == 3
-        assert snapshot["actual_total_bytes"] == 15
+        assert snapshot["actual_total_bytes"] == len(binary) + 10
         runtime = client.server.app["push_runtime"]
         artifact = await runtime.store.artifact_record(snapshot["artifact"]["artifact_id"])
-        manifest = json.loads(runtime.artifacts.manifest_path_for_record(artifact).read_bytes())
-        assert manifest["files"] == [
+        manifest = runtime.artifacts.manifest_path_for_record(artifact).read_bytes()
+        assert artifact["sha256"] == hashlib.sha256(manifest).hexdigest()
+        assert json.loads(manifest)["files"] == [
             {"path": path, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
             for path, data in [
-                ("sub/b.txt", b"BBBBB"), ("percent%2Fname.txt", b"literal"), ("a.txt", b"AAA"),
+                ("sub/b.bin", binary), ("percent%2Fname.txt", b"literal"), ("a.txt", b"AAA"),
             ]
         ]
-        assert runtime.artifacts.path_for_record(artifact).read_bytes() == b"BBBBBliteralAAA"
+        assert runtime.artifacts.path_for_record(artifact).read_bytes() == binary + b"literalAAA"
 
 
 @pytest.mark.asyncio
