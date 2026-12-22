@@ -810,7 +810,6 @@ class ManifestStreamReceiverTest {
         val command = manifest.commandFor("http://unused", deleteExtras = true)
         manifest.seedPlacement(work, command, destination) {
             put("updated", 1)
-            put("deleted", JSONObject.NULL)
         }
         File(work, "staging/second").writeBytes(second)
         manifest.server().use { server ->
@@ -840,7 +839,7 @@ class ManifestStreamReceiverTest {
     }
 
     @Test
-    fun `resumed sync counts prior deletions and new extras without counting remaining files twice`() {
+    fun `resumed sync reports only the extras removed by the final run`() {
         val bytes = "verified".toByteArray()
         val manifest = manifest("placed" to bytes)
         val destination = tmp.newFolder("prune-resume-destination")
@@ -848,48 +847,19 @@ class ManifestStreamReceiverTest {
         val work = tmp.newFolder("prune-resume-work")
         TestHttpServer(List(2) { manifest.response }).use { server ->
             val command = manifest.commandFor(server.url, deleteExtras = true)
-            // A was removed before interruption, B remains and C appeared while stopped.
-            manifest.seedPlacement(work, command, destination) {
-                put("deleted", 2)
-                put("pending_deletes", JSONArray(listOf("A", "B")))
-            }
+            // An earlier run stopped while pruning. B remains and C appeared while stopped.
+            manifest.seedPlacement(work, command, destination)
             File(destination, "B").writeText("old")
             File(destination, "C").writeText("new")
 
-            // A second restart after pruning must preserve the same total.
-            repeat(2) {
+            for (expectedDeleted in listOf(2, 0)) {
                 val result = worker(work, destinationProvider = { destination })
                     .execute(command, workerCallbacks()).completedResult()
                 assertEquals(result.detail, "success", result.status)
-                assertEquals(3, result.deleted)
+                assertEquals(expectedDeleted, result.deleted)
                 assertEquals(listOf("placed"), destination.list()!!.toList())
                 assertArrayEquals(bytes, placed.readBytes())
             }
-        }
-    }
-
-    @Test
-    fun `resumed sync counts a recreated path again after the last deletion batch finishes`() {
-        val manifest = manifest("placed" to byteArrayOf())
-        val destination = tmp.newFolder("prune-batch-destination")
-        val work = tmp.newFolder("prune-batch-work")
-        val extras = List(257) { File(destination, "extra-$it").apply { writeText("old") } }
-        TestHttpServer(List(2) { manifest.response }).use { server ->
-            val command = manifest.commandFor(server.url, deleteExtras = true)
-            fun runSync() = worker(work, destinationProvider = { destination })
-                .execute(command, workerCallbacks()).completedResult()
-
-            val first = runSync()
-            assertEquals(first.detail, "success", first.status)
-            assertEquals(extras.size, first.deleted)
-            assertEquals(listOf("placed"), destination.list()!!.toList())
-
-            // The client stopped before reporting success. New files reused the old paths.
-            extras.forEach { it.writeText("new") }
-            val resumed = runSync()
-            assertEquals(resumed.detail, "success", resumed.status)
-            assertEquals(2 * extras.size, resumed.deleted)
-            assertEquals(listOf("placed"), destination.list()!!.toList())
         }
     }
 

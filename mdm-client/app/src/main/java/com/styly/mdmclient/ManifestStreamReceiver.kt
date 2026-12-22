@@ -47,11 +47,9 @@ internal class ManifestStreamReceiver(
         val destination: String,
         val added: Int,
         val updated: Int,
-        val plannedDeletes: Int = 0,
-        val pendingDeletes: List<String> = emptyList(),
     )
 
-    private data class PrunePlan(val files: Map<String, File>, val directories: List<File>)
+    private data class PrunePlan(val files: List<File>, val directories: List<File>)
 
     private data class Cursor(
         var entryIndex: Int,
@@ -67,9 +65,7 @@ internal class ManifestStreamReceiver(
         private const val MAX_MANIFEST_ENTRIES = 100_000
         private const val MAX_PATH_LENGTH = 4_096
         private const val MAX_PATH_DEPTH = 128
-        private const val PRUNE_BATCH_SIZE = 256
-        // Allow for JSON escaping of each path in the current deletion batch.
-        private const val MAX_APPLY_PLAN_BYTES = 4_096L + PRUNE_BATCH_SIZE * (6L * MAX_PATH_LENGTH + 3)
+        private const val MAX_APPLY_PLAN_BYTES = 64 * 1024L
         private const val BUFFER_SIZE = 64 * 1024
         private val SHA256_HEX = Regex("[a-f0-9]{64}")
         private const val EMPTY_FILE_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
@@ -122,9 +118,7 @@ internal class ManifestStreamReceiver(
             // The destination may have changed since the plan was saved.
             validateDestinationPaths(destination, manifest)
             callbacks.requireApplyingCheckpoint()
-            return applyFiles(
-                manifest, staging, destination, existingPlan, applyPlanFile, command.deleteExtras, alreadyPlaced,
-            )
+            return applyFiles(manifest, staging, destination, existingPlan, command.deleteExtras, alreadyPlaced)
         }
 
         val cursor = preparedCursor ?: Cursor(0, 0L, 0L, MessageDigest.getInstance("SHA-256"))
@@ -144,7 +138,7 @@ internal class ManifestStreamReceiver(
         val plan = createApplyPlan(manifest, manifestSha256, destination)
         callbacks.requireApplyingCheckpoint()
         writeApplyPlanAtomically(applyPlanFile, plan)
-        return applyFiles(manifest, staging, destination, plan, applyPlanFile, command.deleteExtras)
+        return applyFiles(manifest, staging, destination, plan, command.deleteExtras)
     }
 
     /**
@@ -450,7 +444,6 @@ internal class ManifestStreamReceiver(
         staging: File,
         destination: File,
         originalPlan: ApplyPlan,
-        planFile: File,
         deleteExtras: Boolean,
         alreadyPlaced: Set<String> = emptySet(),
     ): SyncResult {
@@ -487,8 +480,8 @@ internal class ManifestStreamReceiver(
 
         if (!deleteExtras) return SyncResult(originalPlan.added, originalPlan.updated, 0)
 
-        val pruning = createPrunePlan(destinationRoot, manifest)
-        val deleted = deleteExtraPaths(pruning, originalPlan, planFile)
+        // After an interrupted Sync, this counts only the files removed by the final run.
+        val deleted = deleteExtraPaths(createPrunePlan(destinationRoot, manifest))
         return SyncResult(originalPlan.added, originalPlan.updated, deleted)
     }
 
@@ -516,7 +509,7 @@ internal class ManifestStreamReceiver(
         }
 
         val matched = HashSet<Any>()
-        val extraFiles = linkedMapOf<String, File>()
+        val extraFiles = ArrayList<File>()
         val extraDirectories = ArrayList<File>()
         val entries = destinationEntriesBottomUp(destination) {
             PushWorkerException("apply_failed", "Could not list destination directory")
@@ -536,7 +529,7 @@ internal class ManifestStreamReceiver(
                     }
                 }
                 attributes.isDirectory -> extraDirectories.add(entry)
-                attributes.isRegularFile || attributes.isSymbolicLink -> extraFiles[relativePath(destination, entry)] = entry
+                attributes.isRegularFile || attributes.isSymbolicLink -> extraFiles.add(entry)
             }
         }
         if (matched.size != files.size + directories.size) {
@@ -545,22 +538,8 @@ internal class ManifestStreamReceiver(
         return PrunePlan(extraFiles, extraDirectories)
     }
 
-    private fun deleteExtraPaths(plan: PrunePlan, saved: ApplyPlan, planFile: File): Int {
-        // Discount files still present from the interrupted batch. Only the fresh scan
-        // selects paths to delete, including extras created while the job was stopped.
-        var deleted = saved.plannedDeletes - saved.pendingDeletes.count { it in plan.files }
-        for (batch in plan.files.keys.chunked(PRUNE_BATCH_SIZE)) {
-            val planned = Math.addExact(deleted, batch.size)
-            writeApplyPlanAtomically(planFile, saved.copy(plannedDeletes = planned, pendingDeletes = batch))
-            for (path in batch) {
-                val entry = plan.files.getValue(path)
-                if (deleteExtra(entry)) deleted++
-            }
-        }
-        // Once pruning finishes, a recreated file at the same path is a new deletion.
-        if (plan.files.isNotEmpty() || saved.pendingDeletes.isNotEmpty()) {
-            writeApplyPlanAtomically(planFile, saved.copy(plannedDeletes = deleted, pendingDeletes = emptyList()))
-        }
+    private fun deleteExtraPaths(plan: PrunePlan): Int {
+        val deleted = plan.files.count { deleteExtra(it) }
         for (directory in plan.directories) {
             if (directory.isDirectory) deleteExtra(directory, directory = true)
         }
@@ -748,19 +727,13 @@ internal class ManifestStreamReceiver(
         val text = readResumeState { file.readText(Charsets.UTF_8) }
         return try {
             val json = JSONObject(text)
-            val planned = if (json.isNull("deleted")) 0 else json.getInt("deleted")
-            val pending = if (planned == 0) JSONArray() else json.getJSONArray("pending_deletes")
-            if (pending.length() > PRUNE_BATCH_SIZE) throw applyRecoveryFailure("invalid deletion batch")
             val plan = ApplyPlan(
                 json.getString("manifest_sha256"),
                 json.getString("destination"),
                 json.getInt("added"),
                 json.getInt("updated"),
-                planned,
-                List(pending.length()) { pending.getString(it) },
             )
             if (plan.manifestSha256 != manifestSha256 || plan.added < 0 || plan.updated < 0 ||
-                plan.plannedDeletes < plan.pendingDeletes.size ||
                 (destination != null && plan.destination != destination.canonicalPath)
             ) throw applyRecoveryFailure("apply recovery record belongs to another assignment")
             plan
@@ -777,8 +750,6 @@ internal class ManifestStreamReceiver(
             put("destination", plan.destination)
             put("added", plan.added)
             put("updated", plan.updated)
-            put("deleted", plan.plannedDeletes)
-            put("pending_deletes", JSONArray(plan.pendingDeletes))
         }
         writeStateFile(file, json.toString().toByteArray(Charsets.UTF_8))
     }
@@ -845,9 +816,6 @@ internal class ManifestStreamReceiver(
     }
 
     private fun isEmptyDirectory(directory: File): Boolean = directory.isDirectory && directory.list()?.isEmpty() == true
-
-    private fun relativePath(root: File, child: File): String =
-        child.relativeTo(root).path.replace(File.separatorChar, '/')
 
     private fun pathKey(path: String): String =
         Normalizer.normalize(path, Normalizer.Form.NFC).lowercase(Locale.ROOT)

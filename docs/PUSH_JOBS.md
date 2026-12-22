@@ -132,9 +132,10 @@ placed, Sync records each destination file's size and non-symlink `fileKey`, plu
 regardless of path spelling. The scan must find each protected identity exactly
 once before deletion starts. A missing or ambiguous entry, wrong type or size,
 changed identity, or unavailable `fileKey` fails Sync without pruning.
-Before each batch of up to 256 files, it saves the running total and the paths in that batch. On Resume, it
-checks which of those paths are still present to avoid counting them twice. Only a fresh
-destination scan selects files to remove. Empty directories do not count as deleted files.
+Only a fresh destination scan selects files to remove. The reported count covers the files
+removed by the run that finishes the job, so a Sync resumed after an interrupted deletion
+reports fewer deleted files than it removed in total. Empty directories do not count as
+deleted files.
 Per-device Resume, Retry and Cancel still use the job identities described below. Retry reuses
 the original artifact.
 
