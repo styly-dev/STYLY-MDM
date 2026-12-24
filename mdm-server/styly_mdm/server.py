@@ -2936,6 +2936,7 @@ async def device_ws_handler(request: web.Request) -> web.StreamResponse:
                     "REBOOT_RESULT",
                     "POWER_OFF_RESULT",
                     "INSTALL_RESULT",
+                    "INSTALL_PERMISSION_RESULT",
                     "PUSH_FILES_RESULT",
                     "VERIFY_APK_RESULT",
                     "VERIFY_DIR_RESULT",
@@ -3842,6 +3843,8 @@ async def handle_install_apk(admin_ws: web.WebSocketResponse, data: dict):
     target_devices: list[str] = data.get("target_devices", [])
     apk_url: str = data.get("apk_url", "")
     apk_filename: str = data.get("apk_filename", "")
+    # Only the JSON boolean true opts in to permission grants.
+    grant_permissions = data.get("grant_permissions") is True
 
     if not apk_url:
         await admin_ws.send_str(json.dumps({
@@ -3867,12 +3870,14 @@ async def handle_install_apk(admin_ws: web.WebSocketResponse, data: dict):
         "max_concurrent": MAX_CONCURRENT_TRANSFERS,
     }))
 
-    task = asyncio.create_task(_run_install_job(apk_url, apk_filename, target_ids))
+    task = asyncio.create_task(_run_install_job(apk_url, apk_filename, target_ids, grant_permissions))
     _transfer_tasks.add(task)
     task.add_done_callback(_transfer_tasks.discard)
 
 
-async def _run_install_job(apk_url: str, apk_filename: str, target_ids: list[str]):
+async def _run_install_job(
+    apk_url: str, apk_filename: str, target_ids: list[str], grant_permissions: bool = False
+):
     """Fan out EXECUTE_INSTALL to target devices with bounded concurrency.
 
     Dispatch is gated on the server-wide transfer pool, so at most
@@ -3895,6 +3900,7 @@ async def _run_install_job(apk_url: str, apk_filename: str, target_ids: list[str
         "type": "EXECUTE_INSTALL",
         "apk_url": apk_url,
         "apk_filename": apk_filename,
+        "grant_permissions": grant_permissions,
     }
     # Reference hashes of the file being dispatched, so the client can verify the
     # download before invoking the installer (#39). Hashed once per job, not per

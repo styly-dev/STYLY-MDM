@@ -405,15 +405,32 @@ def test_e2e_download_complete_and_install_result_release(tmp_path):
                     "target_devices": ["dev0", "dev1", "dev2"],
                     "apk_url": base + "/apks/x.apk",
                     "apk_filename": "x.apk",
+                    "grant_permissions": True,
                 })
 
                 # N == 1: only dev0 downloads; dev1/dev2 are gated.
-                assert await _recv_execute(d0) is not None
+                first = await _recv_execute(d0)
+                assert first is not None
+                assert first["grant_permissions"] is True
                 assert await _recv_execute(d1, timeout=0.3) is None
 
                 # Primary release: dev0 reports DOWNLOAD_COMPLETE -> dev1 dispatched.
                 await d0.send_json({"type": "DOWNLOAD_COMPLETE", "apk_filename": "x.apk"})
-                assert await _recv_execute(d1) is not None
+                second = await _recv_execute(d1)
+                assert second is not None and second["grant_permissions"] is True
+                assert await _recv_execute(d2, timeout=0.3) is None
+
+                # A previous install's permission report must not release the new slot.
+                report = {"type": "INSTALL_PERMISSION_RESULT", "apk_filename": "old.apk",
+                          "status": "incomplete", "detail": "port closed"}
+                await d1.send_json(report)
+
+                async def forwarded():
+                    while (frame := await admin.receive_json())["type"] != report["type"]:
+                        pass
+                    return frame
+
+                assert await asyncio.wait_for(forwarded(), 2) == {**report, "device_id": "dev1"}
                 assert await _recv_execute(d2, timeout=0.3) is None
 
                 # Fallback release: dev1 is an "older client" that only sends
@@ -455,8 +472,11 @@ def test_e2e_installing_state_arrives_before_the_terminal_result(tmp_path):
                     "target_devices": ["dev0"],
                     "apk_url": base + "/apks/x.apk",
                     "apk_filename": "x.apk",
+                    "grant_permissions": "false",  # Only the boolean true grants.
                 })
-                assert await _recv_execute(d0) is not None
+                execute = await _recv_execute(d0)
+                assert execute is not None
+                assert execute["grant_permissions"] is False
 
                 await d0.send_json({"type": "DOWNLOAD_COMPLETE", "apk_filename": "x.apk"})
                 await d0.send_json({"type": "INSTALL_RESULT", "status": "success", "apk_filename": "x.apk"})

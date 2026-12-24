@@ -1004,6 +1004,8 @@ STYLY-MDM/
     │       ├── UpdateJournal.kt          # Persistent event log; survives a self-update kill
     │       ├── UpdateJournalCodec.kt     # Journal serialization (unit-tested on the host JVM)
     │       ├── InstallPolicy.kt          # Hash gate for downloaded APKs (host-JVM tested)
+    │       ├── InstallPermissions.kt     # Grants and reads back an app's permissions (host-JVM tested)
+    │       ├── GrantAdb.kt               # Minimal client for the headset's own ADB; grant commands only
     │       ├── GuardLink.kt              # Client half of the mutual watch with the guard app
     │       ├── PowerCycleSchedule.kt     # Shutdown/startup times for a self-update (host-JVM tested)
     │       ├── PowerCycleTimers.kt       # Arms/disarms the PICO timing APIs (self-update fallback)
@@ -1273,7 +1275,8 @@ documented in PR #82. `/ws/device` keeps compression enabled for device traffic.
 | `LAUNCH_RESULT` | Result of an app launch. Fields: `status` (`success`/`fail`), `package_name`, `error` (optional) |
 | `DELETE_APP_RESULT` | Result of a remote app uninstall — exactly one per `EXECUTE_UNINSTALL`. The client survives it, so this always arrives (unlike `SELF_UNINSTALL_RESULT`). Fields: `status` (`success`/`fail`), `package_name`, `error` (optional), `result_code` (optional), `startup_app_cleared` (optional; reports what the device did — the server decides from its own record, see below). See [Remote App Uninstall](#remote-app-uninstall). |
 | `REBOOT_RESULT` / `POWER_OFF_RESULT` | Acknowledgement of a power command. `status` is `accepted` (the client received it and flushed this before invoking the SDK — a successful reboot/shutdown tears down the socket first, so no `success` is ever sent) or `fail` (the SDK rejected the call, so the device stayed up to report it). Fields: `status`, `error` (optional), and `connection_id` for a provisional socket. Provisional results never carry `device_id`; the server forwards them only while that exact connection remains live. See [Remote Power Control](#remote-power-control). |
-| `INSTALL_RESULT` | Result of an APK install. Fields: `status` (`success`/`fail`), `apk_filename`, `result_code` (optional), `error` (optional) |
+| `INSTALL_PERMISSION_RESULT` | Outcome of the [permission grants](#quick-install-permission-grants) after an install. Fields: `apk_filename`, `status` (`verified`/`incomplete`), `detail`. |
+| `INSTALL_RESULT` | Result of an APK install. Fields: `status` (`success`/`fail`), `apk_filename`, `result_code` (optional), `error` (optional), `permission_status` (on success: `pending` if `INSTALL_PERMISSION_RESULT` follows, otherwise `skipped`; absent from older clients) |
 | `DOWNLOAD_COMPLETE` | Install/legacy: the existing post-download signal. Job-v1 Push: an exact `job_id`, `attempt`, and `artifact_id` checkpoint emitted only after exact-size/basic ZIP/path validation; it **does not** release the network slot. |
 | `PUSH_JOB_ACCEPTED` / `PUSH_JOB_REJECTED` | Exact command acceptance after the client durably persists active state, or a duplicate-safe rejection (`device_busy`, `client_persistence_unavailable`, `version_mismatch` (older server), malformed identity, destination/artifact conflict). A persistence rejection keeps the MDM process alive but starts no worker. Fields include `job_id`, fixed `attempt=1`, and current phase/reason. |
 | `PUSH_TRANSFER_COMPLETE` | Job-v1 post-SHA-256 checkpoint. Fields: `job_id`, `attempt`, `artifact_id`, cumulative exact `received_size` including a validated resume prefix. It follows `PUSH_PHASE validating` and accepts an exact reconciling assignment if that phase was lost. |
@@ -1293,7 +1296,7 @@ documented in PR #82. `/ws/device` keeps compression enabled for device traffic.
 | `EXECUTE_LAUNCH` | Launch an app. Fields: `package_name`, `extra` |
 | `EXECUTE_UNINSTALL` | Silently uninstall an app (`pbsControlAPPManger` / `PACKAGE_SILENCE_UNINSTALL`). Fields: `package_name`. The client refuses its own and the guard's package, and clears the startup app first when the target is it. See [Remote App Uninstall](#remote-app-uninstall). |
 | `EXECUTE_REBOOT` / `EXECUTE_POWER_OFF` | Reboot or power off the device immediately via the PICO advanced device-control API (`pbsControlSetDeviceAction`). Canonical targets receive no fields; provisional targets receive their exact `connection_id` and only a capability-gated client may accept the command. See [Remote Power Control](#remote-power-control). |
-| `EXECUTE_INSTALL` | Download and install an APK. Fields: `apk_url`, `apk_filename`, plus `full_sha256` + `cd_sha256` (reference hashes of the file being dispatched; present only when the APK is a local upload in `apks/`). The client verifies the download against `full_sha256` before installing; a **self**-update is refused outright when the hashes are absent. |
+| `EXECUTE_INSTALL` | Download and install an APK. Fields: `apk_url`, `apk_filename`, `grant_permissions`, plus `full_sha256` + `cd_sha256` (reference hashes of the file being dispatched; present only when the APK is a local upload in `apks/`). The client verifies the download against `full_sha256` before installing; a **self**-update is refused outright when the hashes are absent. |
 | `REGISTERED` | Server acknowledgement after ownership/capability processing. Field: `session_id`. The client then enables command handling, starts battery telemetry, and replays its current durable interruption and pending terminal outbox. |
 | `REGISTERED_PROVISIONAL` | Acknowledges a provisional registration or status update. Fields: server-issued `connection_id`. After this ACK, a client with `provisional_power_control_v1` may accept only `EXECUTE_REBOOT` and `EXECUTE_POWER_OFF` carrying the same ID; battery telemetry, Push, and all other commands remain disabled until canonical registration completes. |
 | `EXECUTE_PUSH_FILES` | Push-job fields: `job_id`, fixed `attempt=1`, immutable per-device dispatch `revision`, immutable `artifact_id`, absolute `artifact_url` with an in-memory assignment `lease` token, exact size/SHA-256/strong-ETag metadata, destination, and server-derived `delete_extras`. Every job target must advertise `push_job_id_v1` and `push_resume_v1`, regardless of artifact size. A resumed command keeps the original dispatch revision and gets a new lease token. Commands without job-v1 identity are not admitted as job targets. Identity-less live Push commands are rejected. Safety-critical fields that are present require their exact JSON types. |
@@ -1311,7 +1314,7 @@ documented in PR #82. `/ws/device` keeps compression enabled for device traffic.
 | `LAUNCH_APP` | Launch an app on target devices. Fields: `target_devices` (list of device IDs or `["*"]`), `package_name`, `extra_data` |
 | `DELETE_APP` | Uninstall an app from target devices (the console gates it behind a confirmation). Fields: `target_devices` (list of device IDs or `["*"]`; online devices only), `package_name`. STYLY-MDM's own packages are rejected — `RETIRE_DEVICE` is the only sanctioned way to remove the client. See [Remote App Uninstall](#remote-app-uninstall). |
 | `REBOOT_DEVICE` / `POWER_OFF_DEVICE` | Reboot or power off target devices (the console gates both behind a shared confirmation). Normal targets use `target_devices` (list of device IDs or `["*"]`; online devices only). Need attention targets use `target_connections` (a non-empty list of server-issued connection IDs) instead. The two fields cannot be combined; `target_connections` rejects empty arrays, duplicates, and wildcards, and never falls back to normal-device resolution. Only these two message types may contain `target_connections`. See [Remote Power Control](#remote-power-control). |
-| `INSTALL_APK` | Install an uploaded APK on target devices. Fields: `target_devices` (list of device IDs or `["*"]`), `apk_url`, `apk_filename` |
+| `INSTALL_APK` | Install an uploaded APK on target devices. Fields: `target_devices` (list of device IDs or `["*"]`), `apk_url`, `apk_filename`, `grant_permissions` (optional; only `true` grants) |
 | `PUSH_FILES` | Push-job flow: `job_id`, optional `target_devices` for scoped Resume, and optional opaque `request_id` for response correlation; the server reads mode, destination, and immutable artifact metadata from SQLite. Every target must support `push_job_id_v1`; the legacy job fallback is disabled. Identity-less requests receive an explicit error. |
 | `CANCEL_PUSH_JOB` | Withdraw unsuccessful candidates or persist cancellation for eligible paused/unresolved assignments. Fields: `job_id`, optional `target_devices` and opaque `request_id`; missing targets means all job assignments are considered. A live HTTP lease is revoked, while device ownership remains until exact cleanup or terminal evidence. |
 | `RETRY_PUSH_DEVICES` | Create a new job for explicitly selected unsuccessful online targets using the retained artifact. Fields: `job_id`, required nonempty `target_devices`, idempotent `client_request_id` bound to the source job and target set. Offline targets remain eligible. Requests without targets are rejected. Replaces `RETRY_FAILED_PUSH_JOB`, which is rejected; restart the server and reload consoles together. |
@@ -2412,3 +2415,34 @@ PY
 A clean run — `HTTP 200`, a discovery JSON reply advertising the WS port, and a
 freshly created `/tmp/styly-data/apks/` — confirms the published artifact installs and
 runs. Only then publish the release.
+
+## Quick Install permission grants
+
+With **Grant all supported permissions, including special access** on, the headset grants the installed app's
+permissions and reports the outcome. The option is on by default for every distribution, including updates that add
+permissions. Older servers and clients ignore it, and MDM client self-updates and APKs without a reference hash never grant.
+
+An ordinary app cannot grant permissions to another app, but the ADB shell can. After a successful install,
+`InstallPermissions` reads the permissions the app requests, and `GrantAdb` connects to the headset's own ADB
+(`127.0.0.1:5555`) to run only `pm grant`, `appops get` and `appops set … allow`. PICO's automatic granting does not
+cover special access such as all-files access.
+
+- **Runtime and development permissions** use `pm grant`. The stored grant is read back, because `checkPermission`
+  on PUI 5.15.7 also allows an unset `POST_NOTIFICATIONS`.
+- **Special access** uses app operations. An explicit UID mode overrides the package mode, so it is repaired where it
+  is set. Apps with a shared UID are refused.
+- **Other permissions** are counted as not applicable. Permissions the headset does not define, such as Meta-only
+  ones, are named but not granted. If another app defines one, install that app first.
+
+`INSTALL_RESULT` reports the installation at once. `INSTALL_PERMISSION_RESULT` follows with `verified`, or `incomplete`
+and the reasons. If it does not arrive within three minutes, the console logs a warning and shows
+**permissions unverified**. The client does not resend it. Distribute the APK again to retry. Granting stops as soon
+as a newer install of the same app begins, even if that install fails, so an install with the option off is never granted
+permissions by an earlier one. It also stops if the app is replaced outside the client. Permissions already granted are kept.
+
+The client never opens port 5555 and never answers an ADB authorization request, even if the server's ADB key is
+authorized for browser controls. See the [README](../README.md#4-install-apks-from-the-web-console) for setup.
+
+To check a new firmware version, distribute a disposable APK and compare the console with the app's own view of its
+permissions. Cover camera, notifications, all-files access (also with an explicit UID denial), a permission the headset
+does not define, and a closed port.

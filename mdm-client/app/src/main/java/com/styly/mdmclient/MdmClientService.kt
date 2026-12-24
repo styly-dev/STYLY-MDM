@@ -757,7 +757,9 @@ class MdmClientService : Service() {
                     return@Thread
                 }
 
-                installApk(downloadedApk, resultName, archive, isSelfUpdate)
+                // Never grant to an APK that no reference hash has verified.
+                installApk(downloadedApk, resultName, archive, isSelfUpdate,
+                    payload.optBoolean("grant_permissions") && expectedFullSha256.isNotEmpty())
             } catch (e: Throwable) {
                 // Throwable, not Exception: a self-update runs on this thread and can
                 // hit linkage Errors from the ToBService SDK (e.g. NoClassDefFoundError
@@ -840,6 +842,7 @@ class MdmClientService : Service() {
         apkFilename: String,
         archive: ArchiveIdentity?,
         isSelfUpdate: Boolean,
+        grantPermissions: Boolean,
     ) {
         val binder = ToBServiceHelper.getInstance().serviceBinder
         if (binder == null) {
@@ -922,6 +925,7 @@ class MdmClientService : Service() {
             )
         }
 
+        val isLatestInstall = archive?.let { InstallPermissions.beginInstall(it.packageName) }
         Log.i(TAG, "Installing APK: ${apkFile.absolutePath} (self_update=$isSelfUpdate)")
         try {
             binder.pbsControlAPPManger(
@@ -955,15 +959,39 @@ class MdmClientService : Service() {
                                 if (result == 0) "install_callback_survived" else "install_failed"
                             )
                         }
+                        val permissionStatus = when {
+                            result != 0 || isSelfUpdate -> null
+                            grantPermissions -> "pending"
+                            else -> "skipped"
+                        }
                         sendInstallResult(
                             apkFilename,
                             if (result == 0) "success" else "fail",
                             error,
-                            result
+                            result,
+                            permissionStatus
                         )
                         if (!apkFile.delete()) {
                             Log.w(TAG, "Failed to delete downloaded APK: ${apkFile.absolutePath}")
                         }
+                        // Never block the TobService binder thread on local ADB.
+                        if (permissionStatus == "pending") Thread {
+                            val permissions = try {
+                                check(archive != null && isLatestInstall != null) {
+                                    "Could not identify the downloaded APK"
+                                }
+                                InstallPermissions.grantAll(packageManager, archive.packageName, isLatestInstall)
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Could not verify permissions for $apkFilename", e)
+                                PermissionResult("incomplete", e.message ?: "Permission verification failed")
+                            }
+                            webSocketManager.sendMessage(JSONObject().apply {
+                                put("type", "INSTALL_PERMISSION_RESULT")
+                                put("apk_filename", apkFilename)
+                                put("status", permissions.status)
+                                put("detail", permissions.detail.take(1000))
+                            })
+                        }.start()
                     }
                 }
             )
@@ -1366,11 +1394,13 @@ class MdmClientService : Service() {
         apkFilename: String,
         status: String,
         error: String,
-        resultCode: Int? = null
+        resultCode: Int? = null,
+        permissionStatus: String? = null
     ) {
         val result = JSONObject().apply {
             put("type", "INSTALL_RESULT")
             put("status", status)
+            if (permissionStatus != null) put("permission_status", permissionStatus)
             put("apk_filename", apkFilename)
             if (error.isNotEmpty()) {
                 put("error", error)

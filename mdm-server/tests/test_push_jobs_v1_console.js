@@ -356,7 +356,7 @@ function openIntegratedConsole(options = {}) {
     esc(value) { return String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); },
     labelFor(id) { return id; }, addLog(message) { consoleLogs.push(message); },
   });
-  for (const name of ['pushAssignmentFor', 'pushTaskCellHtml', 'taskCellHtml', 'progressCellHtml',
+  for (const name of ['pushAssignmentFor', 'pushTaskCellHtml', 'permissionText', 'taskCellHtml', 'progressCellHtml',
     'updateTaskCell', 'wsSend', 'handleMessage', 'classifyDir', 'sendVerifyDir', 'createPushPanel']) {
     vm.runInContext(consoleFunctionSource(name), context);
   }
@@ -1412,7 +1412,7 @@ test('device list disconnect clears only generic task state', () => {
       D1: { task: 'verify', kind: 'dir', status: 'match' },
       D2: { task: 'install', status: 'installing' },
     },
-    syncActiveGroupSelection() {}, render() {}, window: {},
+    awaitingPermissions: new Set(), syncActiveGroupSelection() {}, render() {}, window: {},
   });
   vm.runInContext(match[1], context);
   assert.equal(context.deviceTaskState.D1, undefined);
