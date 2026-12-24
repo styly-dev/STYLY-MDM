@@ -296,6 +296,7 @@
     .ins-transferring { color: var(--info); }
     .ins-installing { color: var(--warning); }
     .ins-success { color: var(--success); }
+    .ins-warning { color: var(--warning); }
     .ins-fail { color: var(--danger); }
     .ins-none { color: var(--text-dim); }
     .spinner { display: inline-block; animation: spin 1s linear infinite; }
@@ -651,6 +652,7 @@
                   <input type="file" id="apkFile" accept=".apk,application/vnd.android.package-archive" hidden>
                   <span class="file-name" id="apkName">No APK selected</span>
                 </div>
+                <label class="push-confirm"><input type="checkbox" id="grantApkPermissions" checked> Grant all supported permissions, including special access</label>
                 <button class="btn btn-success" id="btnInstall" disabled>Install to Selected</button>
               </div>
             </div>
@@ -890,6 +892,7 @@
       let userPickedTab = false;       // true once the user clicks a sub-tab (stops auto-default)
       let expandedGroups = new Set();  // group names expanded to show per-device status
       let view = 'console';            // 'console' | 'manage'
+      const awaitingPermissions = new Set(); // Install rows whose permission report has not arrived.
       let deviceTaskState = {};           // Latest Install/Verify or legacy Push state; job-v1 Push lives in its canonical store.
       let editingLabelId = null;
       // The rows are re-rendered from scratch on every DEVICE_LIST (a battery report from
@@ -961,6 +964,7 @@
       const devStatusFilter = document.getElementById('devStatusFilter');
       const selCard = document.getElementById('selCard');
       const apkFile = document.getElementById('apkFile');
+      const grantApkPermissions = document.getElementById('grantApkPermissions');
       const apkName = document.getElementById('apkName');
       const btnInstall = document.getElementById('btnInstall');
       const btnUpdateClients = document.getElementById('btnUpdateClients');
@@ -1384,10 +1388,11 @@
             if (selectedIds.size !== selectedBefore) powerConfirm.checked = false;
             // Purge task cells only for devices that went fully offline. Broader than
             // getOnlineIds() on purpose: a device mid self-update ("updating") has no
-            // live socket but its Updating… cell must survive the list refresh.
+            // live socket but its Updating… cell must survive the list refresh. So must
+            // a row still missing its permission report, or a dropped link would hide it.
             const keepTask = new Set(devices.filter(isOnline).map(getDeviceId));
             Object.keys(deviceTaskState).forEach(function (id) {
-              if (!keepTask.has(id)) {
+              if (!keepTask.has(id) && !awaitingPermissions.has(deviceTaskState[id])) {
                 delete deviceTaskState[id];
               }
             });
@@ -1460,8 +1465,34 @@
           case 'INSTALL_RESULT': {
             const st = msg.status === 'success' ? 'success' : 'fail';
             const detail = msg.error || msg.message || '';
-            if (msg.device_id) { deviceTaskState[msg.device_id] = { task: 'install', status: st, filename: msg.apk_filename || '', detail: detail }; updateTaskCell(msg.device_id); }
-            addLog('[' + (msg.status === 'success' ? 'OK' : 'FAIL') + '] install ' + (msg.apk_filename || '-') + ' on ' + labelFor(msg.device_id) + (detail ? ' - ' + detail : ''), st);
+            // Older clients report no permission status.
+            const row = { task: 'install', status: st, filename: msg.apk_filename || '', detail: detail, deviceId: msg.device_id,
+              permissionStatus: st === 'success' ? msg.permission_status || 'unverified' : '' };
+            if (msg.device_id) { deviceTaskState[msg.device_id] = row; updateTaskCell(msg.device_id); }
+            const permissions = permissionText(row);
+            addLog('[' + (st === 'success' ? 'OK' : 'FAIL') + '] install ' + (msg.apk_filename || '-') + ' on ' + labelFor(msg.device_id) + (detail ? ' - ' + detail : '') + (permissions ? ' · ' + permissions : ''), row.permissionStatus === 'unverified' ? 'warn' : st);
+            if (row.permissionStatus === 'pending') {
+              awaitingPermissions.add(row);
+              setTimeout(function () {
+                if (!awaitingPermissions.has(row)) return;
+                row.permissionStatus = 'unverified';
+                updateTaskCell(row.deviceId);
+                addLog('[WARN] permissions unverified for ' + row.filename + ' on ' + labelFor(row.deviceId) + ' - no report received', 'warn');
+              }, 180000);
+            }
+            break;
+          }
+          case 'INSTALL_PERMISSION_RESULT': {
+            // Reports carry no install id, so with repeated installs of a file the latest report wins.
+            awaitingPermissions.forEach(function (r) { if (r.deviceId === msg.device_id && r.filename === msg.apk_filename) awaitingPermissions.delete(r); });
+            const row = deviceTaskState[msg.device_id];
+            if (row && row.permissionStatus && row.permissionStatus !== 'skipped' && row.filename === msg.apk_filename) {
+              row.permissionStatus = msg.status;
+              row.permissionDetail = msg.detail;
+              updateTaskCell(msg.device_id);
+            }
+            const ok = msg.status === 'verified';
+            addLog('[' + (ok ? 'OK' : 'WARN') + '] permissions ' + msg.status + ' for ' + msg.apk_filename + ' on ' + labelFor(msg.device_id) + ' - ' + msg.detail, ok ? 'success' : 'warn');
             break;
           }
           case 'PUSH_FILES_SENT': addLog((msg.delete_extras ? 'Sync' : 'Push') + (msg.resume ? ' resume requested for ' : ' job queued for ') + msg.target_count + ' device(s) → ' + (msg.dest_path || '-') + (msg.max_concurrent ? ' (max ' + msg.max_concurrent + ' concurrent transfer(s))' : ''), 'info'); break;
@@ -1909,6 +1940,11 @@
         }
       }
 
+      function permissionText(row) {
+        const p = row.permissionStatus;
+        return !p ? '' : p === 'pending' ? 'checking permissions…' : 'permissions ' + p;
+      }
+
       // Install/Verify retain their latest task result. Push is rendered from the
       // canonical job store below.
       function taskCellHtml(id) {
@@ -1931,7 +1967,12 @@
         if (st.status === 'installing') return '<span class="ins-installing"><span class="spinner">⟳</span> Installing…</span>';
         if (st.status === 'updating') return '<span class="ins-installing"><span class="spinner">⟳</span> Updating…</span>';
         if (st.status === 'untracked') return '<span class="ins-none" title="' + esc(st.detail || '') + '">◇ identity handoff untracked</span>';
-        if (st.status === 'success') return '<span class="ins-success">✓ installed</span>' + (st.filename ? ' <span class="ins-none">' + esc(st.filename) + '</span>' : '');
+        if (st.status === 'success') {
+          const permissions = permissionText(st);
+          const tone = ['incomplete', 'unverified'].includes(st.permissionStatus) ? 'ins-warning' : 'ins-none';
+          return '<span class="ins-success">✓ installed</span>' + (st.filename ? ' <span class="ins-none">' + esc(st.filename) + '</span>' : '') +
+            (permissions ? '<div class="' + tone + '" title="' + esc(st.permissionDetail || '') + '">' + esc(permissions) + '</div>' : '');
+        }
         return '<span class="ins-fail" title="' + esc(st.detail || '') + '">✗ failed</span>' + (st.detail ? ' <span class="ins-none">' + esc(st.detail) + '</span>' : '');
       }
 
@@ -2075,6 +2116,7 @@
         });
         const has = !attentionMode && Array.from(selectedIds).some(function (id) { const d = deviceById(id); return d && isOnline(d) && d.identity_kind !== 'legacy'; });
         const hasInstall = !attentionMode && Array.from(selectedIds).some(function (id) { return isOnline(deviceById(id)); });
+        grantApkPermissions.disabled = uploadInProgress;
         btnInstall.disabled = uploadInProgress || apkFile.files.length === 0 || !hasInstall;
         btnLaunch.disabled = launchPkg.value.trim() === '' || !has;
         const browserTargets = selectedBrowserTargets();
@@ -2469,10 +2511,11 @@
         const online = onlineTargets(Array.from(selectedIds), true);
         if (!online.length) { addLog('No online devices selected to install', 'warn'); return; }
         ensureUploaded().then(function (apk) {
-          if (!wsSend({ type: 'INSTALL_APK', target_devices: online, apk_url: apk.apk_url, apk_filename: apk.apk_filename }, 'install')) return;
+          if (!wsSend({ type: 'INSTALL_APK', target_devices: online, apk_url: apk.apk_url, apk_filename: apk.apk_filename, grant_permissions: grantApkPermissions.checked }, 'install')) return;
           // Optimistic first paint only: every target really does start out waiting
           // for a transfer slot. The server's INSTALL_DEVICE_STATE drives it from here.
           online.forEach(function (id) { deviceTaskState[id] = { task: 'install', status: 'queued', filename: apk.apk_filename, detail: '' }; updateTaskCell(id); });
+          grantApkPermissions.checked = true;
           addLog('Installing ' + apk.apk_filename + ' on ' + online.length + ' device(s)', 'info');
           // Force a fresh pick next time (LAN/non-secure context cannot detect a local rebuild).
           apkFile.value = ''; uploadedApk = null; apkName.textContent = 'No APK selected'; updateButtons();

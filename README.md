@@ -204,8 +204,22 @@ or reboot — no reinstall needed. Missing or invalid values fall back to the de
 1. Open the web console using the server's LAN address, for example `http://192.168.1.5:7070`.
 2. Connected HMDs appear in the **Devices** table.
 3. Select target devices using the checkboxes (use the header checkbox to select all).
-4. In **Install APK**, choose an `.apk` file and click **Upload APK**.
-5. After upload completes, click **Install to Selected**. Offline devices in the selection are skipped automatically.
+4. In **Quick Install**, click **Choose File** and select an `.apk` file.
+5. Keep **Grant all supported permissions, including special access** on to grant everything the app requests, including permissions added by an update. Only distribute trusted APKs. Turning it off changes no permissions. Granting needs ADB over Wi-Fi (see below).
+6. Click **Install to Selected**. Offline devices in the selection are skipped automatically.
+
+> **Granting permissions requires ADB over Wi-Fi on each headset.** The client connects to its own headset's ADB on TCP port 5555 and never opens the port itself. If the port is closed, the app is installed without its permissions, and the console shows **permissions incomplete**. Open the port with the headset connected over USB:
+>
+> ```bash
+> adb tcpip 5555
+> ```
+>
+> - Check the port again after a reboot, because this setting may not persist.
+> - Android's **Wireless debugging** (pairing code) is a different setting and does not open port 5555.
+> - A headset that asks to authorize ADB connections is not supported. Try one headset of each model and OS version first.
+> - Any computer on the same network can reach this port, so use it only on a trusted, managed LAN.
+
+See [permission grants](docs/DEVELOPMENT.md#quick-install-permission-grants) for how it works.
 
 Uploaded APKs are stored under `<data-dir>/apks/` (the data directory defaults to the directory the server is started from; see the configuration table above) and served to devices over the LAN. The MDM client downloads the APK and calls PICO Business SDK's silent install API, so Business Mode and the high-risk API manifest tag are required.
 
